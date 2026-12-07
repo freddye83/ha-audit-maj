@@ -1,0 +1,85 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Déjà configuré. Une seule configuration est possible."
+    },
+    "step": {
+      "user": {
+        "title": "Audit MAJ",
+        "description": "Résumé IA des mises à jour disponibles dans Home Assistant. Rien n'est jamais installé.",
+        "data": {
+          "ai_task_entity": "Entité AI Task",
+          "categories": "Catégories de mises à jour",
+          "depth": "Profondeur d'analyse",
+          "persistent_notification": "Afficher le rapport en notification"
+        },
+        "data_description": {
+          "ai_task_entity": "L'IA qui rédige le rapport (par exemple Google AI Task, ou Claude via l'intégration Anthropic).",
+          "depth": "« Détaillée » lit toutes les notes de version et vérifie tes automatisations, scripts et dashboards."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Audit MAJ",
+        "data": {
+          "ai_task_entity": "Entité AI Task",
+          "categories": "Catégories de mises à jour",
+          "depth": "Profondeur d'analyse",
+          "persistent_notification": "Afficher le rapport en notification"
+        },
+        "data_description": {
+          "ai_task_entity": "L'IA qui rédige le rapport (par exemple Google AI Task, ou Claude via l'intégration Anthropic).",
+          "depth": "« Détaillée » lit toutes les notes de version et vérifie tes automatisations, scripts et dashboards."
+        }
+      }
+    }
+  },
+  "selector": {
+    "categories": {
+      "options": {
+        "system": "Core, OS et Supervisor",
+        "addons": "Add-ons",
+        "hacs": "HACS",
+        "firmware": "Firmwares d'appareils",
+        "other": "Autres (NAS, hyperviseur…)"
+      }
+    },
+    "depth": {
+      "options": {
+        "quick": "Rapide (versions seules)",
+        "detailed": "Détaillée (notes de version et configuration)"
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "run_audit": { "name": "Lancer l'audit" }
+    },
+    "sensor": {
+      "last_report": { "name": "MAJ à vérifier" }
+    }
+  },
+  "services": {
+    "analyser": {
+      "name": "Analyser les mises à jour",
+      "description": "Liste les mises à jour disponibles et rédige un rapport de leurs impacts. Lecture seule : rien n'est installé.",
+      "fields": {
+        "categories": {
+          "name": "Catégories",
+          "description": "Limiter l'audit à ces catégories (par défaut : celles des options)."
+        },
+        "entity_ids": {
+          "name": "Mises à jour",
+          "description": "Limiter l'audit à ces entités de mise à jour."
+        },
+        "depth": {
+          "name": "Profondeur",
+          "description": "Remplace la profondeur d'analyse définie dans les options."
+        }
+      }
+    }
+  }
+}

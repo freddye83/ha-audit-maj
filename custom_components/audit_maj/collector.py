@@ -1,0 +1,226 @@
+"""Collect pending updates, release notes and configuration usages.
+
+Everything here is read-only: it reads states, registries and stored
+configuration, and asks update entities for their release notes, as the
+Home Assistant frontend does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from typing import Any
+
+from homeassistant.components.update import UpdateDeviceClass, UpdateEntityFeature
+from homeassistant.const import STATE_ON
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.loader import async_get_custom_components
+
+from .analysis import (
+    KIND_ADDON,
+    KIND_CORE,
+    KIND_FIRMWARE,
+    KIND_HACS_INTEGRATION,
+    KIND_HACS_OTHER,
+    KIND_OS,
+    KIND_OTHER,
+    KIND_SUPERVISOR,
+    UpdateInfo,
+    find_entity_refs,
+)
+from .const import RELEASE_NOTES_TIMEOUT
+
+_LOGGER = logging.getLogger(__name__)
+
+HACS_PLATFORMS = {"hacs", "marketplace"}
+MAX_ENTITIES_PER_INTEGRATION = 150
+MAX_USAGES_PER_UPDATE = 15
+_GITHUB_REPO_RE = re.compile(r"github\.com/([^/\s]+)/([^/\s#?]+)", re.IGNORECASE)
+
+
+def _repo_key(url: str | None) -> str | None:
+    """Return 'owner/repo' in lower case from a GitHub URL."""
+    if not url:
+        return None
+    match = _GITHUB_REPO_RE.search(url)
+    if not match:
+        return None
+    repo = match.group(2).removesuffix(".git")
+    return f"{match.group(1)}/{repo}".lower()
+
+
+async def _custom_integration_repos(hass: HomeAssistant) -> dict[str, str]:
+    """Map 'owner/repo' to the domain of each installed custom integration."""
+    repos: dict[str, str] = {}
+    try:
+        custom = await async_get_custom_components(hass)
+    except Exception:  # noqa: BLE001 - never fail the audit on this
+        _LOGGER.debug("Could not list custom integrations", exc_info=True)
+        return repos
+    for domain, integration in custom.items():
+        for url in (integration.documentation, integration.issue_tracker):
+            if key := _repo_key(url):
+                repos.setdefault(key, domain)
+    return repos
+
+
+def _update_component(hass: HomeAssistant) -> Any:
+    """Return the update EntityComponent."""
+    try:
+        from homeassistant.components.update.const import DATA_COMPONENT  # noqa: PLC0415
+
+        return hass.data.get(DATA_COMPONENT)
+    except ImportError:
+        return hass.data.get("update")
+
+
+def _kind(
+    state_entity_id: str,
+    attributes: dict[str, Any],
+    platform: str | None,
+    integration_domain: str | None,
+) -> str:
+    """Return the kind of an update entity."""
+    if attributes.get("device_class") == UpdateDeviceClass.FIRMWARE:
+        return KIND_FIRMWARE
+    if platform == "hassio":
+        if "home_assistant_core" in state_entity_id:
+            return KIND_CORE
+        if "operating_system" in state_entity_id:
+            return KIND_OS
+        if "supervisor" in state_entity_id:
+            return KIND_SUPERVISOR
+        return KIND_ADDON
+    if platform in HACS_PLATFORMS:
+        return KIND_HACS_INTEGRATION if integration_domain else KIND_HACS_OTHER
+    return KIND_OTHER
+
+
+async def async_collect_updates(
+    hass: HomeAssistant, entity_ids: list[str] | None = None
+) -> list[UpdateInfo]:
+    """Return the pending updates, without release notes."""
+    registry = er.async_get(hass)
+    repos = await _custom_integration_repos(hass)
+    updates: list[UpdateInfo] = []
+
+    for state in hass.states.async_all("update"):
+        if state.state != STATE_ON:
+            continue
+        if entity_ids and state.entity_id not in entity_ids:
+            continue
+        attrs = dict(state.attributes)
+        entry = registry.async_get(state.entity_id)
+        platform = entry.platform if entry else None
+        release_url = attrs.get("release_url")
+        domain = repos.get(_repo_key(release_url) or "") if platform in HACS_PLATFORMS else None
+        updates.append(
+            UpdateInfo(
+                entity_id=state.entity_id,
+                title=attrs.get("title") or attrs.get("friendly_name") or state.entity_id,
+                installed_version=attrs.get("installed_version"),
+                latest_version=attrs.get("latest_version"),
+                kind=_kind(state.entity_id, attrs, platform, domain),
+                release_url=release_url,
+                release_summary=attrs.get("release_summary"),
+                integration_domain=domain,
+            )
+        )
+    updates.sort(key=lambda u: (u.kind, u.name.lower()))
+    return updates
+
+
+async def async_fetch_release_notes(hass: HomeAssistant, updates: list[UpdateInfo]) -> None:
+    """Fill release_notes, as the frontend's update dialog does."""
+    component = _update_component(hass)
+    if component is None:
+        return
+
+    async def _one(update: UpdateInfo) -> None:
+        entity = component.get_entity(update.entity_id)
+        if entity is None or UpdateEntityFeature.RELEASE_NOTES not in entity.supported_features:
+            return
+        try:
+            update.release_notes = await asyncio.wait_for(
+                entity.async_release_notes(), RELEASE_NOTES_TIMEOUT
+            )
+        except Exception:  # noqa: BLE001 - one source failing must not stop the audit
+            _LOGGER.debug("No release notes for %s", update.entity_id, exc_info=True)
+
+    # A few at a time: each call may reach GitHub or the Supervisor.
+    semaphore = asyncio.Semaphore(4)
+
+    async def _limited(update: UpdateInfo) -> None:
+        async with semaphore:
+            await _one(update)
+
+    await asyncio.gather(*(_limited(u) for u in updates))
+
+
+async def _dashboard_texts(hass: HomeAssistant) -> list[tuple[str, str]]:
+    """Return (dashboard name, config as JSON text) for each dashboard."""
+    lovelace = hass.data.get("lovelace")
+    dashboards = getattr(lovelace, "dashboards", None) or {}
+    texts: list[tuple[str, str]] = []
+    for url_path, dashboard in dashboards.items():
+        try:
+            config = await dashboard.async_load(False)
+        except Exception:  # noqa: BLE001 - empty or YAML dashboards
+            continue
+        title = (config or {}).get("title") or url_path or "Aperçu"
+        texts.append((f"dashboard « {title} »", json.dumps(config, ensure_ascii=False)))
+    return texts
+
+
+def _where_used(hass: HomeAssistant, entity_id: str) -> list[str]:
+    """Return automations and scripts that reference an entity."""
+    found: list[str] = []
+    try:
+        from homeassistant.components.automation import automations_with_entity  # noqa: PLC0415
+
+        found += automations_with_entity(hass, entity_id)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from homeassistant.components.script import scripts_with_entity  # noqa: PLC0415
+
+        found += scripts_with_entity(hass, entity_id)
+    except Exception:  # noqa: BLE001
+        pass
+    return found
+
+
+async def async_find_usages(hass: HomeAssistant, updates: list[UpdateInfo]) -> None:
+    """Fill usages for integration updates and for entities named in notes."""
+    registry = er.async_get(hass)
+    dashboards = await _dashboard_texts(hass)
+    known_domains = {state.domain for state in hass.states.async_all()}
+
+    for update in updates:
+        targets: set[str] = set()
+        if update.integration_domain:
+            entries = [
+                e.entity_id
+                for e in registry.entities.values()
+                if e.platform == update.integration_domain
+            ]
+            targets.update(entries[:MAX_ENTITIES_PER_INTEGRATION])
+        for ref in find_entity_refs(update.release_notes, known_domains):
+            if hass.states.get(ref) is not None or registry.async_get(ref) is not None:
+                targets.add(ref)
+        if not targets:
+            continue
+
+        usages: dict[str, list[str]] = {}
+        for target in sorted(targets):
+            for item in _where_used(hass, target):
+                usages.setdefault(item, []).append(target)
+            for name, text in dashboards:
+                if f'"{target}"' in text:
+                    usages.setdefault(name, []).append(target)
+            if len(usages) >= MAX_USAGES_PER_UPDATE:
+                break
+        update.usages = dict(list(usages.items())[:MAX_USAGES_PER_UPDATE])

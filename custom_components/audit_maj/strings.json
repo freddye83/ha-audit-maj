@@ -1,0 +1,85 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Already configured. Only a single configuration possible."
+    },
+    "step": {
+      "user": {
+        "title": "Audit MAJ",
+        "description": "AI summary of the updates available in Home Assistant. Nothing is ever installed.",
+        "data": {
+          "ai_task_entity": "AI Task entity",
+          "categories": "Update categories",
+          "depth": "Analysis depth",
+          "persistent_notification": "Show the report as a notification"
+        },
+        "data_description": {
+          "ai_task_entity": "The AI that writes the report (for example Google AI Task, or Claude through the Anthropic integration).",
+          "depth": "Detailed reads every release note and checks your automations, scripts and dashboards."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Audit MAJ",
+        "data": {
+          "ai_task_entity": "AI Task entity",
+          "categories": "Update categories",
+          "depth": "Analysis depth",
+          "persistent_notification": "Show the report as a notification"
+        },
+        "data_description": {
+          "ai_task_entity": "The AI that writes the report (for example Google AI Task, or Claude through the Anthropic integration).",
+          "depth": "Detailed reads every release note and checks your automations, scripts and dashboards."
+        }
+      }
+    }
+  },
+  "selector": {
+    "categories": {
+      "options": {
+        "system": "Core, OS and Supervisor",
+        "addons": "Add-ons",
+        "hacs": "HACS",
+        "firmware": "Device firmware",
+        "other": "Other (NAS, hypervisor…)"
+      }
+    },
+    "depth": {
+      "options": {
+        "quick": "Quick (versions only)",
+        "detailed": "Detailed (release notes and configuration)"
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "run_audit": { "name": "Run audit" }
+    },
+    "sensor": {
+      "last_report": { "name": "Updates to review" }
+    }
+  },
+  "services": {
+    "analyser": {
+      "name": "Analyze updates",
+      "description": "Lists the available updates and writes a report of their impact. Read-only: nothing is installed.",
+      "fields": {
+        "categories": {
+          "name": "Categories",
+          "description": "Limit the audit to these categories (default: the ones set in the options)."
+        },
+        "entity_ids": {
+          "name": "Updates",
+          "description": "Limit the audit to these update entities."
+        },
+        "depth": {
+          "name": "Depth",
+          "description": "Override the analysis depth set in the options."
+        }
+      }
+    }
+  }
+}

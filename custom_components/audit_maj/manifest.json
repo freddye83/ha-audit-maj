@@ -1,0 +1,15 @@
+{
+  "domain": "audit_maj",
+  "name": "Audit MAJ",
+  "after_dependencies": ["ai_task", "automation", "hassio", "lovelace", "script"],
+  "codeowners": ["@freddye83"],
+  "config_flow": true,
+  "dependencies": ["update"],
+  "documentation": "https://github.com/freddye83/ha-audit-maj",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/freddye83/ha-audit-maj/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

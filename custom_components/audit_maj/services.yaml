@@ -1,0 +1,28 @@
+analyser:
+  fields:
+    categories:
+      required: false
+      selector:
+        select:
+          multiple: true
+          translation_key: categories
+          options:
+            - system
+            - addons
+            - hacs
+            - firmware
+            - other
+    entity_ids:
+      required: false
+      selector:
+        entity:
+          multiple: true
+          domain: update
+    depth:
+      required: false
+      selector:
+        select:
+          translation_key: depth
+          options:
+            - quick
+            - detailed

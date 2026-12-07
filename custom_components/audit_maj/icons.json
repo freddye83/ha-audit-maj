@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "button": { "run_audit": { "default": "mdi:update" } },
+    "sensor": { "last_report": { "default": "mdi:clipboard-text-clock" } }
+  },
+  "services": {
+    "analyser": { "service": "mdi:update" }
+  }
+}
