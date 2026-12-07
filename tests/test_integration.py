@@ -92,14 +92,17 @@ async def test_action_with_ai(hass: HomeAssistant) -> None:
     report = response["report"]
     assert "2 MAJ en attente" in report
     assert "### 🔴 Prudence" in report
-    assert "### 🟢 Sans risque notable\nSynology Drive" in report
+    # The AI writes the 🟢 list itself: no local copy of it.
+    assert "### 🟢 Sans risque notable\nSynology Drive" not in report
     assert "Appareils indisponibles pendant le flash : Contrôleur Z-Wave" in report
 
-    # Only the significant update was sent to the AI.
+    # Every update is sent to the AI, the significant ones first.
     assert len(calls) == 1
     assert calls[0]["entity_id"] == AI_ENTITY
-    assert "Contrôleur Z-Wave (1.60 → 1.70.0)" in calls[0]["instructions"]
-    assert "Synology Drive" not in calls[0]["instructions"]
+    instructions = calls[0]["instructions"]
+    assert instructions.index("Contrôleur Z-Wave (1.60 → 1.70.0)") < instructions.index(
+        "Synology Drive (3.2.1 → 3.2.2)"
+    )
 
     sensor = next(s for s in hass.states.async_all("sensor") if s.entity_id.startswith("sensor.audit_maj"))
     assert sensor.state == "1"
@@ -134,7 +137,8 @@ async def test_category_filter(hass: HomeAssistant) -> None:
     )
     assert response["total"] == 1
     assert response["significant"] == 0
-    assert response["ai_used"] is False
+    # The AI also describes updates without risk signals.
+    assert response["ai_used"] is True
 
 
 async def test_button_runs_audit(hass: HomeAssistant) -> None:

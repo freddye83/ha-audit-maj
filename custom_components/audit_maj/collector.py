@@ -193,13 +193,38 @@ def _where_used(hass: HomeAssistant, entity_id: str) -> list[str]:
     return found
 
 
-async def async_find_usages(hass: HomeAssistant, updates: list[UpdateInfo]) -> None:
-    """Fill usages for integration updates and for entities named in notes."""
+def _card_names(update: UpdateInfo) -> set[str]:
+    """Return the names a dashboard card or resource may use for a frontend repo."""
+    names: set[str] = set()
+    key = _repo_key(update.release_url)
+    repo = key.split("/", 1)[1] if key else None
+    for base in filter(None, (repo, update.title)):
+        base = base.lower().strip()
+        for prefix in ("lovelace-", "ha-", "hass-", "home-assistant-"):
+            base = base.removeprefix(prefix)
+        dashed = re.sub(r"[\s_]+", "-", base)
+        names.update({dashed, dashed.replace("-", "_")})
+    return {name for name in names if len(name) >= 4}
+
+
+async def async_find_usages(
+    hass: HomeAssistant, updates: list[UpdateInfo], *, all_updates: list[UpdateInfo] | None = None
+) -> None:
+    """Fill usages, and usage_status for Marketplace updates.
+
+    `updates` get their usages from their integration's entities and from the
+    entities named in their notes. `all_updates` (default: `updates`) get a
+    usage_status when they come from the Marketplace: an integration with no
+    entity is not configured, and one whose entities appear nowhere is
+    unused; a card is unused when no dashboard names it.
+    """
     registry = er.async_get(hass)
     dashboards = await _dashboard_texts(hass)
+    lowered = [(name, text.lower()) for name, text in dashboards]
     known_domains = {state.domain for state in hass.states.async_all()}
+    wanted = {u.entity_id for u in updates}
 
-    for update in updates:
+    for update in all_updates if all_updates is not None else updates:
         targets: set[str] = set()
         if update.integration_domain:
             entries = [
@@ -207,14 +232,20 @@ async def async_find_usages(hass: HomeAssistant, updates: list[UpdateInfo]) -> N
                 for e in registry.entities.values()
                 if e.platform == update.integration_domain
             ]
+            if update.kind == KIND_HACS_INTEGRATION and not entries:
+                update.usage_status = "not_configured"
             targets.update(entries[:MAX_ENTITIES_PER_INTEGRATION])
-        for ref in find_entity_refs(update.release_notes, known_domains):
-            if hass.states.get(ref) is not None or registry.async_get(ref) is not None:
-                targets.add(ref)
-        if not targets:
-            continue
+        if update.entity_id in wanted:
+            for ref in find_entity_refs(update.release_notes, known_domains):
+                if hass.states.get(ref) is not None or registry.async_get(ref) is not None:
+                    targets.add(ref)
 
         usages: dict[str, list[str]] = {}
+        if update.kind == KIND_HACS_OTHER:
+            names = _card_names(update)
+            for name, text in lowered:
+                if any(card in text for card in names):
+                    usages.setdefault(name, []).append("carte")
         for target in sorted(targets):
             for item in _where_used(hass, target):
                 usages.setdefault(item, []).append(target)
@@ -224,3 +255,5 @@ async def async_find_usages(hass: HomeAssistant, updates: list[UpdateInfo]) -> N
             if len(usages) >= MAX_USAGES_PER_UPDATE:
                 break
         update.usages = dict(list(usages.items())[:MAX_USAGES_PER_UPDATE])
+        if update.kind in (KIND_HACS_INTEGRATION, KIND_HACS_OTHER) and update.usage_status is None:
+            update.usage_status = "used" if update.usages else "unused"

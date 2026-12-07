@@ -67,18 +67,31 @@ PROTOCOL_KEYWORDS = ("z-wave", "zwave", "zigbee", "matter", "mqtt", "thread")
 RISK_KEYWORDS = (
     "breaking",
     "removed",
-    "remove ",
     "deprecat",
-    "no longer",
     "migration",
-    "migrate",
     "renamed",
-    "requires",
-    "must ",
     "incompatible",
     "supprim",
     "obsolète",
 )
+
+# Words that say the project itself is abandoned.
+ARCHIVE_KEYWORDS = (
+    "archived",
+    "no longer maintained",
+    "unmaintained",
+    "end of life",
+    "end-of-life",
+    "plus maintenu",
+    "archivé",
+)
+
+# GitHub alert blocks: "> [!WARNING]" and friends.
+_ALERT_RE = re.compile(
+    r"^>\s*\[!(WARNING|CAUTION|IMPORTANT)\]\s*\n((?:^>.*\n?)*)", re.IGNORECASE | re.MULTILINE
+)
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
+_HEADING_VERSION_RE = re.compile(r"(?<![\d.])v?(\d+(?:\.\d+)+)")
 
 # Words that point to a security fix.
 SECURITY_KEYWORDS = ("security", "cve-", "vulnerab", "sécurité")
@@ -112,9 +125,12 @@ class UpdateInfo:
     # Where entities or services named by this update are used:
     # {"automation.x": ["climate.y"], ...}
     usages: dict[str, list[str]] = field(default_factory=dict)
+    # "used", "unused", "not_configured", or None when not checked.
+    usage_status: str | None = None
     # Filled by presort().
     significant: bool = False
     reasons: list[str] = field(default_factory=list)
+    alerts: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -144,6 +160,8 @@ class UpdateInfo:
             "has_release_notes": bool(self.release_notes),
             "significant": self.significant,
             "reasons": self.reasons,
+            "alerts": self.alerts,
+            "usage_status": self.usage_status,
             "usages": self.usages,
         }
 
@@ -182,6 +200,49 @@ def minor_steps(installed: str | None, latest: str | None) -> int:
     return max(new[1] - old[1], 0)
 
 
+def notes_since(notes: str | None, installed: str | None) -> str | None:
+    """Keep only the part of a changelog that is newer than the installed version.
+
+    Many apps return their whole changelog. Version headings are read at the
+    shallowest level that carries versions (sub-headings often name other
+    products' versions); the notes are cut at the first heading whose version
+    is not newer than the installed one. Notes without such headings are
+    returned unchanged.
+    """
+    if not notes or not installed:
+        return notes
+    current = parse_version(installed)
+    if not current:
+        return notes
+    headings = []
+    for match in _HEADING_RE.finditer(notes):
+        version = _HEADING_VERSION_RE.search(match.group(2))
+        if version:
+            headings.append((len(match.group(1)), match.start(), parse_version(version.group(1))))
+    if not headings:
+        return notes
+    level = min(depth for depth, _, _ in headings)
+    for depth, start, version in headings:
+        if depth == level and version and version <= current:
+            kept = notes[:start].rstrip()
+            return kept or notes
+    return notes
+
+
+def extract_alerts(notes: str | None) -> list[str]:
+    """Return the text of the GitHub alert blocks (WARNING, CAUTION, IMPORTANT)."""
+    if not notes:
+        return []
+    alerts = []
+    for match in _ALERT_RE.finditer(notes.replace("\r\n", "\n")):
+        text = " ".join(
+            line.lstrip(">").strip().lstrip("#").strip() for line in match.group(2).splitlines()
+        ).strip()
+        if text:
+            alerts.append(text[:400])
+    return alerts
+
+
 def _has_any(text: str, words: tuple[str, ...]) -> bool:
     lowered = text.lower()
     return any(word in lowered for word in words)
@@ -207,6 +268,11 @@ def presort(update: UpdateInfo) -> UpdateInfo:
         reasons.append("les notes signalent des changements à vérifier")
     if _has_any(notes, SECURITY_KEYWORDS):
         reasons.append("correctif de sécurité mentionné")
+    if _has_any(notes, ARCHIVE_KEYWORDS):
+        reasons.append("projet archivé ou plus maintenu")
+    update.alerts = extract_alerts(update.release_notes)
+    if update.alerts:
+        reasons.append("avertissement important dans les notes")
     if update.kind == KIND_OTHER and not update.release_notes:
         # Hosts outside HA (NAS, hypervisor) may reboot; keep them visible.
         if _has_any(notes, ("reboot", "redémarr", "kernel", "package")):
@@ -297,11 +363,41 @@ def report_header(updates: list[UpdateInfo], date_text: str) -> str:
     )
 
 
-def report_footer(updates: list[UpdateInfo]) -> str:
+USAGE_LABELS_FR = {
+    "unused": "installé mais utilisé nulle part (ni dashboard, ni automatisation, ni script)",
+    "not_configured": "installé mais pas configuré (aucune entité)",
+}
+
+
+def attention_lines(updates: list[UpdateInfo]) -> list[str]:
+    """Return the '⚠️ À savoir' lines computed locally: alerts and unused items."""
+    lines: list[str] = []
+    for upd in updates:
+        if "projet archivé ou plus maintenu" in upd.reasons or upd.alerts:
+            alert = upd.alerts[0] if upd.alerts else "le projet est archivé ou plus maintenu"
+            lines.append(f"- **{upd.name} ({upd.version_change})** : {alert}")
+    for upd in updates:
+        if upd.usage_status in USAGE_LABELS_FR:
+            lines.append(f"- **{upd.name}** : {USAGE_LABELS_FR[upd.usage_status]}.")
+    return lines
+
+
+def usage_text(update: UpdateInfo) -> str:
+    """Return where an update is used, in French, for the prompt."""
+    if update.usage_status in USAGE_LABELS_FR:
+        return USAGE_LABELS_FR[update.usage_status]
+    if update.usages:
+        return "; ".join(
+            f"{item} ({', '.join(refs[:3])})" for item, refs in list(update.usages.items())[:15]
+        )
+    return "non vérifié"
+
+
+def report_footer(updates: list[UpdateInfo], include_minor: bool = True) -> str:
     """Return the sections computed locally: minor list, restarts, unread notes."""
     lines: list[str] = []
     minor = [u.name for u in updates if not u.significant]
-    if minor:
+    if include_minor and minor:
         lines += ["### 🟢 Sans risque notable", ", ".join(sorted(minor, key=str.lower)), ""]
 
     restarts = restart_summary(updates)
@@ -326,14 +422,15 @@ def report_footer(updates: list[UpdateInfo]) -> str:
 
 def fallback_body(updates: list[UpdateInfo]) -> str:
     """Return the middle of the report when the AI is not available."""
+    lines = ["_Analyse IA indisponible : classement local seulement, à vérifier._"]
+    attention = attention_lines(updates)
+    if attention:
+        lines += ["", "### ⚠️ À savoir", *attention]
     significant = [u for u in updates if u.significant]
     if not significant:
-        return "_Analyse IA indisponible._ Aucune MAJ ne présente de signal de risque."
-    lines = [
-        "_Analyse IA indisponible : classement local seulement, à vérifier._",
-        "",
-        "### 🟡 À vérifier",
-    ]
+        lines += ["", "Aucune MAJ ne présente de signal de risque."]
+        return "\n".join(lines)
+    lines += ["", "### 🟡 À vérifier"]
     for upd in significant:
         lines.append(f"- **{upd.name} ({upd.version_change})** : {'; '.join(upd.reasons)}.")
         for item, refs in list(upd.usages.items())[:5]:
@@ -341,49 +438,64 @@ def fallback_body(updates: list[UpdateInfo]) -> str:
     return "\n".join(lines)
 
 
-PROMPT_INTRO = """Tu es un expert Home Assistant. Analyse les mises à jour ci-dessous pour \
-l'installation de l'utilisateur et réponds en français, en Markdown.
+PROMPT_INTRO = """Tu es un expert Home Assistant. Rédige, en français et en Markdown, l'audit \
+des mises à jour ci-dessous pour l'installation de l'utilisateur.
 
 Règles :
-- Appuie-toi uniquement sur les notes de version fournies et sur les usages listés. \
-N'invente aucun changement : si une information manque, dis-le.
-- Cite les entités, automatisations, scripts et dashboards réellement touchés quand ils \
-sont listés dans « Usages ».
+- Appuie-toi uniquement sur les notes de version fournies (déjà limitées aux versions \
+plus récentes que celle installée) et sur les usages listés. N'invente rien : si une \
+information manque, dis-le.
+- Pour CHAQUE mise à jour, dis ce qu'elle apporte ou améliore concrètement, puis son \
+impact sur l'installation.
+- Traite en priorité les avertissements (« Avertissements » ci-dessous, blocs WARNING / \
+CAUTION, projet archivé ou plus maintenu) : explique la conséquence et ce qu'il faut prévoir.
+- Signale les intégrations et cartes installées mais utilisées nulle part (« Utilisation »), \
+en proposant de les désinstaller.
+- Cite les dashboards, automatisations et scripts réellement touchés quand ils sont listés.
 - Phrases courtes et concrètes. Pas d'introduction ni de conclusion.
 
 Produis exactement ces sections, dans cet ordre (omets une section vide) :
+### ⚠️ À savoir
+(projets archivés, avertissements importants, éléments installés mais non utilisés)
 ### 🔴 Prudence
-(MAJ qui peuvent casser quelque chose ou couper des appareils : impact puis action conseillée)
+(MAJ qui peuvent casser quelque chose ou couper des appareils)
 ### 🟡 À surveiller
-(MAJ avec redémarrage de service, nouveautés à configurer, points mineurs à vérifier)
+(redémarrage de service, comportement qui change, nouveautés à configurer)
+### 🟢 Sans risque notable
+(une ligne par MAJ : ce qu'elle apporte)
 ### Ordre conseillé
 (liste numérotée qui commence par une sauvegarde complète)
 
-Format de chaque point : - **Nom (version installée → nouvelle)** : impact. Action : …
+Format d'un point 🔴 ou 🟡 :
+- **Nom (version installée → nouvelle)** — Apporte : … Impact : … Action : …
+Format d'un point 🟢 :
+- **Nom (version installée → nouvelle)** : ce qu'elle apporte.
 
-Ne liste pas les MAJ sans risque et ne fais pas de section sur les redémarrages : \
-elles sont ajoutées automatiquement au rapport.
+Ne fais pas de section sur les redémarrages : elle est ajoutée automatiquement au rapport.
 """
 
 
 def build_prompt(updates: list[UpdateInfo], max_chars: int = MAX_PROMPT_CHARS) -> str:
-    """Build the instructions sent to the AI Task entity."""
-    significant = [u for u in updates if u.significant]
-    parts = [PROMPT_INTRO, f"\n{len(significant)} MAJ à analyser :\n"]
-    per_update = max(1500, min(MAX_NOTES_CHARS, (max_chars - len(PROMPT_INTRO)) // max(len(significant), 1)))
-    for upd in significant:
+    """Build the instructions sent to the AI Task entity, for every update."""
+    parts = [PROMPT_INTRO, f"\n{len(updates)} MAJ à analyser :\n"]
+    per_update = max(
+        800, min(MAX_NOTES_CHARS, (max_chars - len(PROMPT_INTRO)) // max(len(updates), 1) - 400)
+    )
+    # Updates with signals first, so the budget cut never drops them.
+    ordered = sorted(updates, key=lambda u: not u.significant)
+    for upd in ordered:
         block = [
             f"\n---\n## {upd.name} ({upd.version_change})",
             f"Type : {KIND_LABELS_FR.get(upd.kind, upd.kind)}",
-            f"Signaux détectés : {'; '.join(upd.reasons)}",
+            f"Signaux détectés : {'; '.join(upd.reasons) or 'aucun'}",
+            f"Utilisation : {usage_text(upd)}",
         ]
+        if upd.alerts:
+            block.append("Avertissements : " + " | ".join(upd.alerts))
         if upd.release_url:
             block.append(f"Lien : {upd.release_url}")
         if upd.release_summary:
             block.append(f"Résumé : {upd.release_summary}")
-        if upd.usages:
-            usage_lines = [f"  - {item} : {', '.join(refs[:5])}" for item, refs in list(upd.usages.items())[:15]]
-            block.append("Usages dans la configuration :\n" + "\n".join(usage_lines))
         notes = trim_notes(upd.release_notes, per_update)
         block.append("Notes de version :\n" + (notes or "(non disponibles)"))
         parts.append("\n".join(block))

@@ -17,6 +17,7 @@ from .analysis import (
     assemble_report,
     build_prompt,
     fallback_body,
+    notes_since,
     presort,
     report_footer,
     report_header,
@@ -113,26 +114,25 @@ async def async_run_audit(
 
     if depth == DEPTH_DETAILED and updates:
         await async_fetch_release_notes(hass, updates)
+        for update in updates:
+            # Apps often return their whole changelog: keep the new versions only.
+            update.release_notes = notes_since(update.release_notes, update.installed_version)
     for update in updates:
         presort(update)
     if depth == DEPTH_DETAILED:
         significant = [u for u in updates if u.significant]
-        await async_find_usages(hass, significant)
+        await async_find_usages(hass, significant, all_updates=updates)
         for update in significant:
             presort(update)
 
     header = report_header(updates, _date_fr(now))
-    footer = report_footer(updates) if updates else ""
     if not updates:
         return AuditResult(now, header, updates, False, ai_entity)
 
     prompt: str | None = None
     ai_error: str | None = None
     body: str
-    if not any(u.significant for u in updates):
-        body = "Aucune MAJ ne présente de signal de risque."
-        ai_used = False
-    elif not ai_entity or hass.states.get(ai_entity) is None:
+    if not ai_entity or hass.states.get(ai_entity) is None:
         ai_error = f"Entité AI Task introuvable : {ai_entity}"
         body = fallback_body(updates)
         ai_used = False
@@ -146,6 +146,8 @@ async def async_run_audit(
             body = fallback_body(updates)
             ai_used = False
 
+    # The AI writes the 🟢 list itself, with what each update brings.
+    footer = report_footer(updates, include_minor=not ai_used)
     return AuditResult(
         generated_at=now,
         report=assemble_report(header, body, footer),

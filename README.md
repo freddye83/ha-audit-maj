@@ -6,11 +6,11 @@ Intégration Home Assistant qui, sur demande, liste les mises à jour disponible
 
 ## Fonctionnement
 
-1. **Collecte locale** : toutes les entités `update.*` en attente (Core, OS, Supervisor, add-ons, HACS, firmwares, NAS, hyperviseur…) et leurs notes de version complètes, lues comme le fait la fenêtre de mise à jour de Home Assistant.
-2. **Pré-tri local, sans IA** : les correctifs mineurs vont directement dans « Sans risque notable ». Le reste (firmwares, versions majeures, add-ons de protocole, notes qui signalent des suppressions ou des migrations…) est retenu pour l'analyse.
-3. **Croisement avec ta configuration** : pour les MAJ retenues, l'intégration cherche où les entités concernées sont utilisées (automatisations, scripts, dashboards).
-4. **Analyse IA** via l'action `ai_task.generate_data`, avec l'entité AI Task de ton choix (Google AI Task, Claude via l'intégration Anthropic, Ollama…).
-5. **Rapport** : sections 🔴 Prudence, 🟡 À surveiller, 🟢 Sans risque notable, ordre conseillé, redémarrages à prévoir, notes non lues.
+1. **Collecte locale** : toutes les entités `update.*` en attente (Core, OS, Supervisor, add-ons, HACS, firmwares, NAS, hyperviseur…) et leurs notes de version, lues comme le fait la fenêtre de mise à jour de Home Assistant. Quand une app renvoie tout son historique, seules les versions plus récentes que celle installée sont gardées.
+2. **Pré-tri local, sans IA** : signaux de risque (firmwares, versions majeures, add-ons de protocole, suppressions, migrations, sécurité), projets archivés ou plus maintenus, et blocs d'avertissement (`[!WARNING]`, `[!CAUTION]`, `[!IMPORTANT]`) des notes.
+3. **Croisement avec ta configuration** : où les entités et les cartes sont utilisées (automatisations, scripts, dashboards), et quelles intégrations ou cartes HACS sont installées mais utilisées nulle part ou pas configurées.
+4. **Analyse IA** via l'action `ai_task.generate_data`, avec l'entité AI Task de ton choix (Google AI Task, Claude via l'intégration Anthropic, Ollama…). Chaque MAJ est décrite : ce qu'elle apporte, son impact et l'action conseillée.
+5. **Rapport** : sections ⚠️ À savoir, 🔴 Prudence, 🟡 À surveiller, 🟢 Sans risque notable (avec ce que chaque MAJ apporte), ordre conseillé, redémarrages à prévoir, notes non lues.
 
 Si l'IA ne répond pas (quota, surcharge), trois tentatives sont faites, puis un rapport est produit à partir du seul pré-tri local.
 
@@ -55,12 +55,13 @@ Pour Assist, crée un script qui appelle l'action et renvoie `audit.report`, pui
 
 ## Données envoyées à l'IA
 
-Noms et versions des MAJ retenues, extraits de leurs notes de version, et identifiants des entités, automatisations, scripts ou dashboards concernés. Jamais d'état de capteur, de position, de mot de passe ni de jeton. Le téléchargement des diagnostics de l'intégration montre exactement le texte envoyé lors du dernier audit.
+Noms et versions des MAJ, extraits de leurs notes de version, et identifiants des entités, automatisations, scripts ou dashboards concernés. Jamais d'état de capteur, de position, de mot de passe ni de jeton. Le téléchargement des diagnostics de l'intégration montre exactement le texte envoyé lors du dernier audit.
 
 Avec l'offre gratuite de Google AI, Google peut utiliser les données envoyées pour améliorer ses modèles.
 
-## Limites connues (v0.1)
+## Limites connues (v0.2)
 
 - Pour le Core, seules les notes de la release elle-même sont lues : les breaking changes détaillés du billet de blog mensuel ne sont pas encore récupérés.
 - Les MAJ hors Home Assistant (Synology, Proxmox) n'ont souvent pas de notes : le rapport le signale.
+- Une carte est cherchée dans les dashboards d'après le nom de son dépôt : une carte au nom très différent peut être signalée à tort comme non utilisée. Les automatisations écrites en YAML sont bien prises en compte, mais pas les modèles Jinja qui construisent un nom d'entité.
 - L'action est réservée aux administrateurs, car elle lit toute la configuration.

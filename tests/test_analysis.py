@@ -111,6 +111,7 @@ def test_report_footer_and_fallback():
     ]
     footer = analysis.report_footer(updates)
     assert "### 🟢 Sans risque notable\nMushroom" in footer
+    assert "🟢" not in analysis.report_footer(updates, include_minor=False)
     assert "Home Assistant : oui (1 MAJ : Daikin Onecta)" in footer
     assert "Add-ons redémarrés : Z-Wave JS" in footer
     assert "Notes de version non lues : Z-Wave JS" in footer
@@ -119,17 +120,60 @@ def test_report_footer_and_fallback():
     assert "**Daikin Onecta (5.0 → 6.0)**" in body
 
 
-def test_build_prompt_only_significant_and_bounded():
+def test_build_prompt_all_updates_significant_first_and_bounded():
     updates = [
-        analysis.presort(_upd(title="Mushroom", kind=analysis.KIND_HACS_OTHER, release_notes="fix")),
+        analysis.presort(_upd(title="Mushroom", kind=analysis.KIND_HACS_OTHER, release_notes="fix",
+                              usage_status="used", usages={"dashboard « Home »": ["carte"]})),
         analysis.presort(_upd(title="Storage Monitor", kind=analysis.KIND_HACS_OTHER,
                               installed_version="v4.2.1", latest_version="v5.4.3",
                               release_notes="z" * 50_000)),
+        analysis.presort(_upd(title="ARP-Scan", kind=analysis.KIND_HACS_INTEGRATION,
+                              usage_status="not_configured")),
     ]
     prompt = analysis.build_prompt(updates, max_chars=20_000)
-    assert "Storage Monitor (v4.2.1 → v5.4.3)" in prompt
-    assert "Mushroom" not in prompt
+    assert prompt.index("Storage Monitor (v4.2.1 → v5.4.3)") < prompt.index("Mushroom (")
+    assert "Utilisation : dashboard « Home » (carte)" in prompt
+    assert "Utilisation : installé mais pas configuré" in prompt
+    assert "Apporte" in prompt
     assert len(prompt) <= 20_000
+
+
+def test_notes_since_cuts_old_versions():
+    notes = (
+        "# Changelog\n\n> [!WARNING]\n> Requires Supervisor 2026.07.1.\n\n"
+        "## 2026.12.1 - 2026-12-04\n- new\n\n## 2026.11.4 - 2026-11-27\n- old\n\n"
+        "## 2.0.4\n**Please read the breaking changes**\n"
+    )
+    kept = analysis.notes_since(notes, "2026.11.4")
+    assert "2026.12.1" in kept and "Requires Supervisor" in kept
+    assert "2026.11.4" not in kept and "breaking" not in kept
+
+
+def test_notes_since_ignores_sub_headings_and_brackets():
+    notes = (
+        "## [1.13.0]\n### Z-Wave JS 15.34.0 / Server 3.13.0\n- a\n"
+        "## [1.12.0]\n### Z-Wave JS 1.0.0\n- b\n## [1.11.0]\n- c\n"
+    )
+    kept = analysis.notes_since(notes, "1.11.0")
+    assert "1.12.0" in kept and "- b" in kept and "- c" not in kept
+    assert analysis.notes_since("no headings", "1.0") == "no headings"
+
+
+def test_archived_project_and_alerts():
+    notes = (
+        "# v2.2.4\n\n> [!CAUTION]\n> ## This project is archived and no longer maintained\n"
+        "> A paid licence is now required.\n\n### Bug Fixes\n* archived\n"
+    )
+    upd = analysis.presort(_upd(title="apexcharts-card", kind=analysis.KIND_HACS_OTHER,
+                                release_notes=notes, usage_status="used"))
+    assert upd.significant
+    assert "projet archivé ou plus maintenu" in upd.reasons
+    assert upd.alerts and "paid licence" in upd.alerts[0]
+    unused = _upd(title="ARP-Scan", kind=analysis.KIND_HACS_INTEGRATION, usage_status="not_configured")
+    lines = analysis.attention_lines([upd, unused])
+    assert lines[0].startswith("- **apexcharts-card (1.0.0 → 1.0.1)** : This project is archived")
+    assert "pas configuré" in lines[1]
+    assert "### ⚠️ À savoir" in analysis.fallback_body([upd, unused])
 
 
 def test_header_no_updates():
