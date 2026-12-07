@@ -178,3 +178,9 @@ def test_archived_project_and_alerts():
 
 def test_header_no_updates():
     assert "tout est à jour" in analysis.report_header([], "7 décembre 2026")
+
+
+def test_feature_no_longer_maintained_is_not_an_archived_project():
+    notes = "VS360HD support video streaming only in Live View. Other applications remain accessible but are no longer maintained."
+    upd = analysis.presort(_upd(kind=analysis.KIND_OTHER, release_notes=notes))
+    assert "projet archivé ou plus maintenu" not in upd.reasons

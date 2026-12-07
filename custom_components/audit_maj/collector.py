@@ -198,7 +198,7 @@ def _card_names(update: UpdateInfo) -> set[str]:
     names: set[str] = set()
     key = _repo_key(update.release_url)
     repo = key.split("/", 1)[1] if key else None
-    for base in filter(None, (repo, update.title)):
+    for base in filter(None, (repo, update.title, update.integration_domain)):
         base = base.lower().strip()
         for prefix in ("lovelace-", "ha-", "hass-", "home-assistant-"):
             base = base.removeprefix(prefix)
@@ -241,10 +241,15 @@ async def async_find_usages(
                     targets.add(ref)
 
         usages: dict[str, list[str]] = {}
+        names = _card_names(update)
         if update.kind == KIND_HACS_OTHER:
-            names = _card_names(update)
             for name, text in lowered:
                 if any(card in text for card in names):
+                    usages.setdefault(name, []).append("carte")
+        elif update.kind == KIND_HACS_INTEGRATION:
+            # Integrations that ship their own card ("custom:agenda-card").
+            for name, text in lowered:
+                if any(f"custom:{card}" in text for card in names):
                     usages.setdefault(name, []).append("carte")
         for target in sorted(targets):
             for item in _where_used(hass, target):

@@ -75,15 +75,12 @@ RISK_KEYWORDS = (
     "obsolète",
 )
 
-# Words that say the project itself is abandoned.
-ARCHIVE_KEYWORDS = (
-    "archived",
-    "no longer maintained",
-    "unmaintained",
-    "end of life",
-    "end-of-life",
-    "plus maintenu",
-    "archivé",
+# Sentences that say the project itself is abandoned ("this project is archived",
+# "the repository is no longer maintained"), not one of its features.
+_ARCHIVED_RE = re.compile(
+    r"\b(?:project|repository|repo|integration|card|add-on|app|projet|dépôt)\b[^.\n]{0,40}?"
+    r"(?:\barchived\b|no longer maintained|\bunmaintained\b|end[ -]of[ -]life|archivé|plus maintenu)",
+    re.IGNORECASE,
 )
 
 # GitHub alert blocks: "> [!WARNING]" and friends.
@@ -268,7 +265,7 @@ def presort(update: UpdateInfo) -> UpdateInfo:
         reasons.append("les notes signalent des changements à vérifier")
     if _has_any(notes, SECURITY_KEYWORDS):
         reasons.append("correctif de sécurité mentionné")
-    if _has_any(notes, ARCHIVE_KEYWORDS):
+    if _ARCHIVED_RE.search(notes):
         reasons.append("projet archivé ou plus maintenu")
     update.alerts = extract_alerts(update.release_notes)
     if update.alerts:
