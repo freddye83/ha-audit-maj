@@ -13,13 +13,14 @@ jobs:
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
+    # The HACS action only validates public repositories.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: hacs/action@main
         with:
           category: integration
-          # Private repository for now: brands and topics are checked once public.
-          ignore: brands topics
+          ignore: brands
 
   tests:
     runs-on: ubuntu-latest
