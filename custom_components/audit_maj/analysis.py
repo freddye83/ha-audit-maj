@@ -188,6 +188,14 @@ REQUIREMENT_TARGETS = {
 _DOCS_TAG_RE = re.compile(r"\[([a-z0-9_]+) docs\]")
 _AUTHOR_PR_RE = re.compile(r"\(\[@[^\]]+\][^)]*\)")
 MAX_CORE_CHANGES = 60
+# Integrations every Home Assistant loads: their Core changes concern nobody in particular.
+CORE_BASE_DOMAINS = frozenset({
+    "analytics", "api", "application_credentials", "auth", "blueprint", "config",
+    "default_config", "diagnostics", "file_upload", "frontend", "hardware", "history",
+    "homeassistant", "http", "image_upload", "logbook", "logger", "lovelace",
+    "media_source", "network", "onboarding", "person", "recorder", "repairs", "search",
+    "system_health", "system_log", "tag", "trace", "webhook", "websocket_api",
+})
 
 # Kinds where "reboot" and "settings changed" are about the user's system.
 # On cards and integrations these words usually describe a feature.
@@ -253,6 +261,8 @@ class UpdateInfo:
     migration_excerpt: str | None = None
     # Version requirements checked against the installed system.
     requirements: list[str] = field(default_factory=list)
+    # Lines of the notes that state a requirement already met: hidden from the AI.
+    met_requirement_lines: list[str] = field(default_factory=list)
     # Home Assistant Core: the changes that touch the user's integrations.
     relevant_changes: list[str] = field(default_factory=list)
     relevant_total: int = 0
@@ -492,6 +502,7 @@ def check_requirements(update: UpdateInfo, system: dict[str, str] | None) -> lis
     to update something that is already recent enough.
     """
     update.requirements = []
+    update.met_requirement_lines = []
     if not update.release_notes or not system:
         return update.requirements
     notes = update.release_notes
@@ -510,12 +521,42 @@ def check_requirements(update: UpdateInfo, system: dict[str, str] | None) -> lis
         needed = match.group("version")
         if parse_version(installed) >= parse_version(needed):
             line = f"exigence {label} ≥ {needed} : déjà remplie (installé : {installed}), rien à faire"
+            start = notes.rfind("\n", 0, match.start()) + 1
+            end = notes.find("\n", match.end())
+            source = notes[start : end if end != -1 else len(notes)].strip()
+            if source and source not in update.met_requirement_lines:
+                update.met_requirement_lines.append(source)
         else:
             line = f"exigence {label} ≥ {needed} : NON remplie (installé : {installed}), mettre à jour {label} d'abord"
         update.requirements.append(line)
         if line not in update.local_flags:
             update.local_flags.append(line)
+    # A warning block that only states a requirement already met warns of nothing.
+    if update.met_requirement_lines and update.alerts:
+        update.alerts = [
+            alert for alert in update.alerts if hide_met_requirements(alert, update) == alert
+        ]
+        if not update.alerts and REASON_ALERT in update.reasons:
+            update.reasons.remove(REASON_ALERT)
+            if REASON_ALERT in update.floor_reasons:
+                update.floor_reasons.remove(REASON_ALERT)
+            update.significant = bool(update.reasons)
     return update.requirements
+
+
+def is_met_requirement(line: str) -> bool:
+    """Return True for a requirement line that asks for nothing."""
+    return line.startswith("exigence ") and "déjà remplie" in line
+
+
+def hide_met_requirements(notes: str | None, update: UpdateInfo) -> str | None:
+    """Replace the notes' lines about requirements already met, for the AI."""
+    if not notes:
+        return notes
+    for source in update.met_requirement_lines:
+        for text in (source, source.lstrip("> ").strip()):
+            notes = notes.replace(text, "(exigence de version déjà remplie sur cette installation)")
+    return notes
 
 
 def core_changes_for(notes: str | None, domains: set[str]) -> tuple[list[str], int]:
@@ -534,7 +575,7 @@ def core_changes_for(notes: str | None, domains: set[str]) -> tuple[list[str], i
         if not tags:
             continue
         total += 1
-        touched = [tag for tag in tags if tag in domains]
+        touched = [tag for tag in tags if tag in domains and tag not in CORE_BASE_DOMAINS]
         if not touched:
             continue
         text = _AUTHOR_PR_RE.sub("", line)
@@ -683,6 +724,14 @@ def report_footer(
     flags = flag_lines(updates) if include_flags else []
     if flags:
         lines += ["### 🔎 Relevé automatiquement dans les notes", *flags, ""]
+    for upd in updates:
+        if upd.kind == KIND_CORE and upd.relevant_changes:
+            lines += [
+                f"### 🧩 {upd.name} ({upd.version_change}) : changements qui te concernent "
+                f"({len(upd.relevant_changes)} sur {upd.relevant_total}, texte des notes)",
+                *(f"- {line}" for line in upd.relevant_changes),
+                "",
+            ]
 
     restarts = restart_summary(updates)
     lines.append("### Redémarrages à prévoir")
@@ -876,7 +925,8 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
       added for it.
     * Updates the AI did not mention at all are listed at the end.
     * Any text before the first section (an introduction) is dropped.
-    * Announced migrations are added to "⚠️ À savoir" when the AI left them out.
+    * Announced migrations are added to "⚠️ À savoir" with the notes' own words,
+      even when the AI mentions them: its summary may drop or invent details.
     """
     parts = _SECTION_RE.split(body)
     intro, sections = parts[0], ["### " + part for part in parts[1:]]
@@ -944,7 +994,9 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
             new_sections.insert(0, "### ⚠️ À savoir\n")
             warn = 0
         lines = [
-            migration_line(u) for u in migrations if not _mentioned(u, new_sections[warn])
+            migration_line(u)
+            for u in migrations
+            if u.migration_excerpt not in new_sections[warn]
         ]
         if lines:
             new_sections[warn] = new_sections[warn].rstrip("\n") + "\n" + "\n".join(lines) + "\n"
@@ -975,8 +1027,8 @@ CAUTION, projet archivé ou plus maintenu) : explique la conséquence et ce qu'i
 en proposant de les désinstaller.
 - Cite les dashboards, automatisations et scripts réellement touchés quand ils sont listés.
 - Compare toute exigence de version (Supervisor, Core, OS, DSM…) aux versions installées \
-données dans « Installation ». Une exigence déjà remplie n'est PAS une action : écris \
-« déjà rempli » ou n'en parle pas. Ne demande jamais de mettre à jour ce qui l'est déjà.
+données dans « Installation ». Une exigence déjà remplie n'est PAS une action : \
+n'en parle pas. Ne demande jamais de mettre à jour ce qui l'est déjà.
 - Respecte le « Niveau minimum » indiqué pour une MAJ : ne la classe jamais en 🟢.
 - Pour une intégration, regarde la liste de ses entités avant de juger un impact : \
 un changement qui ne touche pas ces entités ne concerne pas l'utilisateur (dis-le).
@@ -988,12 +1040,15 @@ nouveautés activées par défaut (dis comment les désactiver si les notes l'in
 - Une migration, une fusion ou un remplacement annoncé (« migration guide », « will be \
 merged », « will be replaced »…) est IMPORTANT : mets-le dans « ⚠️ À savoir » et détaille ce qui \
 va changer, quand, et ce que l'utilisateur devra faire.
-- Les « Exigences vérifiées localement » font foi : une exigence « déjà remplie » ne \
-demande AUCUNE action, ne la présente pas comme un risque.
+- Les « Exigences vérifiées localement » font foi. Les exigences déjà remplies ont été \
+retirées des notes : n'en parle pas.
 - Pour Home Assistant Core, détaille un par un les changements de « Concerne tes \
 intégrations » (intégration, ce qui change, impact), en sous-puces, même si la MAJ est en 🟢 ; \
 résume le reste en une phrase.
 - Une seule MAJ par ligne, avec son nom exact tel qu'écrit ci-dessous.
+- Tutoie l'utilisateur (« tu », « ton installation »), jamais « vous ».
+- N'écris « Action : … » que s'il y a vraiment quelque chose à faire ; sinon, omets-le. \
+Une précaution générale ou un simple constat n'est pas une action.
 - Phrases courtes et concrètes. Pas d'introduction ni de conclusion.
 
 Produis exactement ces sections, dans cet ordre (omets une section vide) :
@@ -1011,7 +1066,7 @@ installés mais non utilisés)
 précautions, mais pas changer l'ordre)
 
 Format d'un point 🔴 ou 🟡 :
-- **Nom (version installée → nouvelle)** — Apporte : … Impact : … Action : …
+- **Nom (version installée → nouvelle)** — Apporte : … Impact : … Action : … (seulement si nécessaire)
 Format d'un point 🟢 :
 - **Nom (version installée → nouvelle)** : ce qu'elle apporte.
 
@@ -1064,8 +1119,9 @@ def build_prompt(
         if upd.entity_count:
             more = f" (+{upd.entity_count - len(upd.entities)} autres)" if upd.entity_count > len(upd.entities) else ""
             block.append(f"Entités ({upd.entity_count}) : {', '.join(upd.entities)}{more}")
-        if upd.requirements:
-            block.append("Exigences vérifiées localement : " + " ; ".join(upd.requirements))
+        unmet = [line for line in upd.requirements if not is_met_requirement(line)]
+        if unmet:
+            block.append("Exigences vérifiées localement : " + " ; ".join(unmet))
         if upd.relevant_changes:
             block.append(
                 f"Concerne tes intégrations ({len(upd.relevant_changes)} changement(s) "
@@ -1077,15 +1133,16 @@ def build_prompt(
                 f"Concerne tes intégrations : aucun des {upd.relevant_total} changements "
                 "ne touche une intégration que tu utilises"
             )
-        if upd.local_flags:
-            block.append("Relevé localement : " + " ; ".join(upd.local_flags))
+        prompt_flags = [flag for flag in upd.local_flags if not is_met_requirement(flag)]
+        if prompt_flags:
+            block.append("Relevé localement : " + " ; ".join(prompt_flags))
         if upd.alerts:
             block.append("Avertissements : " + " | ".join(upd.alerts))
         if upd.release_url:
             block.append(f"Lien : {upd.release_url}")
         if upd.release_summary:
-            block.append(f"Résumé : {upd.release_summary}")
-        notes = trim_notes(upd.release_notes, per_update)
+            block.append(f"Résumé : {hide_met_requirements(upd.release_summary, upd)}")
+        notes = trim_notes(hide_met_requirements(upd.release_notes, upd), per_update)
         block.append("Notes de version :\n" + (notes or "(non disponibles)"))
         parts.append("\n".join(block))
     return "\n".join(parts)[:max_chars]

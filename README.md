@@ -10,8 +10,8 @@ Intégration Home Assistant qui, sur demande, liste les mises à jour disponible
 2. **Pré-tri local, sans IA** : signaux de risque (firmwares, versions majeures, add-ons de protocole, suppressions, migrations, sécurité), projets archivés ou plus maintenus, et blocs d'avertissement (`[!WARNING]`, `[!CAUTION]`, `[!IMPORTANT]`) des notes. Les correctifs de sécurité (nombre de CVE), les réglages à vérifier et les redémarrages d'hôte ou d'appareil sont toujours repris dans le rapport. Les MAJ qui portent un de ces signaux, un firmware, un add-on de protocole, une version majeure ou un projet archivé ont un **niveau minimum 🟡**.
 3. **Croisement avec ta configuration** : où les entités et les cartes sont utilisées (automatisations, scripts, dashboards), et quelles intégrations ou cartes HACS sont installées mais utilisées nulle part ou pas configurées.
 4. **Analyse IA** (le prompt donne aussi les versions installées de Core, Supervisor et OS, le type d'installation HACS, les entités de chaque intégration et un ordre de base) via l'action `ai_task.generate_data`, avec l'entité AI Task de ton choix (Google AI Task, Claude via l'intégration Anthropic, Ollama…). Chaque MAJ est décrite : ce qu'elle apporte, son impact et l'action conseillée.
-5. **Vérifications locales transmises à l'IA** : les exigences de version des notes (« requires Supervisor 2026.07.1 ») sont comparées aux versions installées, et pour Home Assistant Core, les changements qui touchent les intégrations que tu utilises (repérés par leurs balises « [domaine docs] ») sont listés pour être détaillés un par un.
-6. **Contrôle local de la réponse** : une MAJ classée 🟢 par l'IA malgré un niveau minimum 🟡 est reclassée, avec la raison, les MAJ oubliées par l'IA sont listées, et les migrations ou fusions annoncées sont ajoutées dans « ⚠️ À savoir » avec l'extrait des notes.
+5. **Vérifications locales transmises à l'IA** : les exigences de version des notes (« requires Supervisor 2026.07.1 ») sont comparées aux versions installées. Une exigence déjà remplie est retirée du texte envoyé à l'IA, qui ne peut donc plus la présenter comme une action. Pour Home Assistant Core, les changements qui touchent les intégrations que tu utilises (repérés par leurs balises « [domaine docs] », hors intégrations de base comme `frontend` ou `homeassistant`) sont listés pour être détaillés un par un, et repris tels quels à la fin du rapport.
+6. **Contrôle local de la réponse** : une MAJ classée 🟢 par l'IA malgré un niveau minimum 🟡 est reclassée, avec la raison, les MAJ oubliées par l'IA sont listées, et les migrations ou fusions annoncées sont toujours ajoutées dans « ⚠️ À savoir » avec l'extrait des notes, même quand l'IA les a déjà citées.
 7. **Rapport** : sections ⚠️ À savoir, 🔴 Prudence, 🟡 À surveiller, 🟢 Sans risque notable (avec ce que chaque MAJ apporte), ordre conseillé (sauvegarde complète et NVM Z-Wave, add-ons de protocole avant les firmwares, un seul redémarrage après les intégrations HACS, hôtes externes en dernier), points relevés automatiquement, redémarrages à prévoir, notes non lues.
 
 Si l'IA ne répond pas (quota, surcharge), trois tentatives sont faites, puis un rapport est produit à partir du seul pré-tri local.
@@ -22,7 +22,25 @@ Via HACS : *Dépôts personnalisés* → `https://github.com/freddye83/ha-audit-
 
 Redémarre Home Assistant, puis *Paramètres → Appareils et services → Ajouter une intégration → Audit MAJ*.
 
-Prérequis : Home Assistant 2025.8 ou plus récent, avec au moins une entité AI Task.
+Prérequis : Home Assistant 2025.8 ou plus récent, avec au moins une entité AI Task (voir ci-dessous).
+
+## Configurer l'IA et sa clé API
+
+Audit MAJ ne stocke aucune clé : il utilise une entité **AI Task** fournie par une intégration d'IA de Home Assistant. C'est dans cette intégration que la clé API se configure.
+
+### Option gratuite : Google Gemini (Google AI Studio)
+
+1. **Créer la clé** : ouvre [Google AI Studio](https://aistudio.google.com/app/apikey) avec un compte Google, accepte les conditions puis clique sur *Create API key* (*Créer une clé API*). Laisse Google créer un projet si on te le propose. Copie la clé.
+2. **Rester sur l'offre gratuite** : la page des clés affiche l'offre *Free of charge* tant que la facturation n'est pas activée sur le projet Google Cloud lié. N'active pas la facturation. L'offre gratuite est limitée en nombre de requêtes, et Google peut utiliser les requêtes et les réponses pour améliorer ses produits (voir [la page des tarifs](https://ai.google.dev/pricing)).
+3. **Ajouter l'intégration** : dans Home Assistant, *Paramètres → Appareils et services → Ajouter une intégration*, cherche **Google Gemini** (ancien nom : *Google Generative AI*) et colle la clé.
+4. **Vérifier l'entité AI Task** : l'intégration crée en général une entité `ai_task.google_ai_task`. Si elle n'existe pas, ouvre l'intégration Google Gemini, menu ⋮ → *Ajouter une tâche IA* (*AI Task*).
+5. **Choisir l'entité dans Audit MAJ** : *Audit MAJ → Configurer → Entité AI Task*.
+
+Avec l'offre gratuite, Google répond parfois « 503 surchargé » ou « 429 quota dépassé ». Audit MAJ fait alors trois tentatives, puis produit le rapport local de repli et passe le capteur « Statut de l'audit » à `ai_failed`. Une automatisation peut relancer l'audit un peu plus tard (voir « Statut de l'audit »).
+
+### Autres IA
+
+Toute intégration qui fournit une entité AI Task convient, par exemple **Anthropic** (Claude, clé à créer sur la console Anthropic, payant) ou **Ollama** (modèle local, sans clé). La clé se saisit de la même façon, dans l'intégration elle-même, puis l'entité se choisit dans les options d'Audit MAJ.
 
 ## Options
 
@@ -65,7 +83,7 @@ Noms et versions des MAJ, extraits de leurs notes de version, et identifiants de
 
 Avec l'offre gratuite de Google AI, Google peut utiliser les données envoyées pour améliorer ses modèles.
 
-## Limites connues (v0.5)
+## Limites connues (v0.6)
 
 - Pour le Core, seules les notes de la release elle-même sont lues : les breaking changes détaillés du billet de blog mensuel ne sont pas encore récupérés.
 - Les MAJ hors Home Assistant (Synology, Proxmox) n'ont souvent pas de notes : le rapport le signale.

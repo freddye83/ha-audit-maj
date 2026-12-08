@@ -373,10 +373,23 @@ def test_requirement_already_met_and_not_met():
     lines = analysis.check_requirements(upd, {"core": "2026.12.0", "supervisor": "2026.12.0"})
     assert lines == ["exigence Supervisor ≥ 2026.07.1 : déjà remplie (installé : 2026.12.0), rien à faire"]
     assert lines[0] in upd.local_flags
+    assert upd.met_requirement_lines
+    # Its warning block only stated that requirement: no more warning, no 🟡 floor for it.
+    assert upd.alerts == []
+    assert analysis.REASON_ALERT not in upd.floor_reasons
     prompt = analysis.build_prompt([upd], system={"supervisor": "2026.12.0"})
-    assert "Exigences vérifiées localement : exigence Supervisor ≥ 2026.07.1 : déjà remplie" in prompt
+    # A requirement already met is hidden from the AI, notes included.
+    assert "Exigences vérifiées localement :" not in prompt
+    assert "2026.07.1" not in prompt
+    assert "(exigence de version déjà remplie sur cette installation)" in prompt
+    # It stays in the local part of the report.
+    assert "déjà remplie" in analysis.report_footer([upd])
     old = analysis.presort(_upd(kind=analysis.KIND_ADDON, release_notes=MATTERBRIDGE_NOTES))
     assert "NON remplie" in analysis.check_requirements(old, {"supervisor": "2026.06.0"})[0]
+    assert old.met_requirement_lines == []
+    assert "Exigences vérifiées localement : exigence Supervisor ≥ 2026.07.1 : NON remplie" in (
+        analysis.build_prompt([old], system={"supervisor": "2026.06.0"})
+    )
     # A version without a requirement word is not a requirement.
     plain = analysis.presort(_upd(release_notes="Tested with Home Assistant 2026.12.0."))
     assert analysis.check_requirements(plain, {"core": "2026.11.0"}) == []
@@ -392,6 +405,11 @@ def test_migration_goes_to_attention_section_with_excerpt():
     out = analysis.enforce_levels(body, [renamer])
     warn = out[: out.index("### 🟡")]
     assert "**Entity Renamer (v4.6.1 → v4.6.2)** : migration, fusion ou remplacement annoncé" in warn
+    # The excerpt is added even when the AI already named the project in ⚠️.
+    body3 = "### ⚠️ À savoir\n- **Entity Renamer** : fusion fluide, sans perte.\n"
+    out3 = analysis.enforce_levels(body3, [renamer])
+    assert "Extrait des notes" in out3 and "withdrawn from the HACS catalogue" in out3
+    assert analysis.enforce_levels(out3, [renamer]).count("Extrait des notes") == 1
     # No attention section from the AI: one is created first.
     out2 = analysis.enforce_levels("### 🟢 Sans risque notable\n- **Entity Renamer** : ok", [renamer])
     assert out2.startswith("### ⚠️ À savoir\n- **Entity Renamer")
@@ -420,3 +438,25 @@ def test_core_changes_for_installed_integrations():
     core.relevant_changes, core.relevant_total = lines, total
     prompt = analysis.build_prompt([core])
     assert "Concerne tes intégrations (2 changement(s) sur 3) :\n- zha : Fix ZHA group refresh" in prompt
+
+
+def test_core_base_domains_ignored_and_listed_locally():
+    notes = (
+        "- Bump frontend to 20261205.0 ([@a] - [#1]) ([frontend docs])\n"
+        "- Fix light brightness step ([@b] - [#2]) ([light docs])\n"
+        "- Update homeassistant core helper ([@c] - [#3]) ([homeassistant docs])\n"
+    )
+    lines, total = analysis.core_changes_for(notes, {"frontend", "light", "homeassistant"})
+    assert total == 3
+    assert lines == ["light : Fix light brightness step"]
+    core = _upd(title="Home Assistant Core", kind=analysis.KIND_CORE,
+                installed_version="2026.12.0", latest_version="2026.12.1", release_notes=notes)
+    core.relevant_changes, core.relevant_total = lines, total
+    footer = analysis.report_footer([core])
+    assert "### 🧩 Home Assistant Core (2026.12.0 → 2026.12.1) : changements qui te concernent (1 sur 3" in footer
+    assert "- light : Fix light brightness step" in footer
+
+
+def test_prompt_asks_for_tu_and_real_actions():
+    assert "Tutoie l'utilisateur" in analysis.PROMPT_INTRO
+    assert "N'écris « Action : … » que s'il y a vraiment quelque chose à faire" in analysis.PROMPT_INTRO
