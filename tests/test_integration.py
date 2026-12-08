@@ -127,6 +127,7 @@ async def test_action_with_ai(hass: HomeAssistant) -> None:
     assert status.attributes["reason"] is None
     assert status.attributes["last_success"] == status.attributes["last_run"] or status.attributes["last_success"]
     assert response["status"] == "ok"
+    assert "audit_maj_report" in hass.data["persistent_notification"]
     # Date and time of the audit in the title.
     assert re.search(r"## Audit des MAJ – \d+ \w+ \d{4} à \d\d:\d\d", report)
 
@@ -153,6 +154,10 @@ async def test_ai_failure_falls_back(hass: HomeAssistant) -> None:
     assert status.state == "ai_failed"
     assert "503" in status.attributes["reason"]
     assert status.attributes["last_success"] is None
+    # The failure gets its own notification; no "good report" notification is made.
+    notifications = hass.data["persistent_notification"]
+    assert "audit_maj_failed" in notifications
+    assert "audit_maj_report" not in notifications
 
 
 async def test_status_error_when_audit_crashes(hass: HomeAssistant) -> None:

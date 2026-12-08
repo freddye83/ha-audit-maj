@@ -41,6 +41,7 @@ from .const import (
     DEPTH_DETAILED,
     DEPTH_QUICK,
     DOMAIN,
+    NOTIFICATION_FAILED_ID,
     NOTIFICATION_ID,
     SERVICE_ANALYZE,
     STATUS_ERROR,
@@ -109,6 +110,14 @@ class AuditMajData:
                 _LOGGER.exception("Audit failed")
                 self.last_status = STATUS_ERROR
                 self.last_status_reason = str(err) or type(err).__name__
+                if options.get(CONF_NOTIFY, DEFAULT_NOTIFY):
+                    persistent_notification.async_create(
+                        hass,
+                        f"L'audit a échoué : {self.last_status_reason}\n\n"
+                        "Le dernier rapport réussi est conservé dans sa propre notification.",
+                        title=f"Audit des MAJ : échec ({self.last_run:%d/%m %H:%M})",
+                        notification_id=NOTIFICATION_FAILED_ID,
+                    )
                 self._notify_listeners()
                 raise
         self.last_result = result
@@ -117,12 +126,26 @@ class AuditMajData:
         if result.status == STATUS_OK:
             self.last_success = result.generated_at
         if options.get(CONF_NOTIFY, DEFAULT_NOTIFY):
-            persistent_notification.async_create(
-                hass,
-                result.report,
-                title=f"Audit des MAJ ({len(result.updates)})",
-                notification_id=NOTIFICATION_ID,
-            )
+            if result.status == STATUS_OK:
+                # A good report replaces the previous one and clears the failure notice.
+                persistent_notification.async_create(
+                    hass,
+                    result.report,
+                    title=f"Audit des MAJ ({len(result.updates)})",
+                    notification_id=NOTIFICATION_ID,
+                )
+                persistent_notification.async_dismiss(hass, NOTIFICATION_FAILED_ID)
+            else:
+                # The AI failed: keep the last good report, show the local one apart.
+                persistent_notification.async_create(
+                    hass,
+                    result.report,
+                    title=(
+                        f"Audit des MAJ : IA injoignable "
+                        f"({result.generated_at:%d/%m %H:%M}, rapport local)"
+                    ),
+                    notification_id=NOTIFICATION_FAILED_ID,
+                )
         self._notify_listeners()
         return result
 

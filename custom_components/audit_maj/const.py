@@ -24,6 +24,8 @@ ATTR_ENTITY_IDS: Final = "entity_ids"
 ATTR_DEPTH: Final = "depth"
 
 NOTIFICATION_ID: Final = "audit_maj_report"
+# Failed audits get their own notification, so the last good report stays.
+NOTIFICATION_FAILED_ID: Final = "audit_maj_failed"
 
 AI_ATTEMPTS: Final = 3
 AI_RETRY_DELAYS: Final = (10, 30)

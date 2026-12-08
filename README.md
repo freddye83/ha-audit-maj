@@ -56,7 +56,7 @@ Pour Assist, crée un script qui appelle l'action et renvoie `audit.report`, pui
 
 ## Statut de l'audit
 
-Le capteur « Statut de l'audit » vaut `ok` (rapport écrit par l'IA), `ai_failed` (IA injoignable : rapport local de repli) ou `error` (l'audit a échoué). Ses attributs donnent la raison, l'heure du dernier lancement et celle du dernier succès. Il sert par exemple à relancer l'audit depuis une automatisation quand il n'est pas `ok`. Le titre du rapport donne la date et l'heure de l'audit.
+Le capteur « Statut de l'audit » vaut `ok` (rapport écrit par l'IA), `ai_failed` (IA injoignable : rapport local de repli) ou `error` (l'audit a échoué). Ses attributs donnent la raison, l'heure du dernier lancement et celle du dernier succès. Il sert par exemple à relancer l'audit depuis une automatisation quand il n'est pas `ok`. Le titre du rapport donne la date et l'heure de l'audit. Un échec (IA injoignable ou erreur) crée sa propre notification « Audit des MAJ : … » : le dernier rapport réussi reste affiché, et la notification d'échec disparaît au prochain audit réussi.
 
 ## Données envoyées à l'IA
 
