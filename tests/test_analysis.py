@@ -291,3 +291,60 @@ def test_footer_flags():
     footer = analysis.report_footer([syno], include_minor=False)
     assert "### 🔎 Relevé automatiquement" in footer
     assert "corrige 0" not in footer
+
+
+def test_reboot_and_settings_ignored_on_cards():
+    card = analysis.presort(
+        _upd(title="Internet Box Card", kind=analysis.KIND_HACS_OTHER,
+             release_notes="- Add a reboot button for the box\n- Settings changed for DOCSIS")
+    )
+    assert analysis.REASON_REBOOT not in card.reasons
+    assert analysis.REASON_SETTINGS not in card.reasons
+    assert card.floor_reasons == []
+
+
+def test_default_and_migration_flags():
+    pronote = analysis.presort(
+        _upd(kind=analysis.KIND_HACS_INTEGRATION, integration_domain="pronote",
+             release_notes="Discussions are now enabled by default.")
+    )
+    assert analysis.REASON_DEFAULT in pronote.floor_reasons
+    renamer = analysis.presort(
+        _upd(title="Entity Renamer", kind=analysis.KIND_HACS_OTHER,
+             release_notes="Added a migration guide for the future integration merge.")
+    )
+    assert analysis.REASON_MIGRATION in renamer.floor_reasons
+    assert any("migration" in flag for flag in renamer.local_flags)
+
+
+def test_system_update_without_notes_is_not_green():
+    core = analysis.presort(_upd(title="Home Assistant Core", kind=analysis.KIND_CORE,
+                                 installed_version="2026.12.0", latest_version="2026.12.1"))
+    assert analysis.REASON_UNREAD in core.floor_reasons
+    core_read = analysis.presort(_upd(title="Home Assistant Core", kind=analysis.KIND_CORE,
+                                      release_notes="- Fix zha"))
+    assert analysis.REASON_UNREAD not in core_read.floor_reasons
+
+
+def test_unused_items_left_out_of_order():
+    jelly = _upd(title="JellyHA", kind=analysis.KIND_HACS_INTEGRATION, usage_status="unused")
+    daikin = _upd(title="Daikin", kind=analysis.KIND_HACS_INTEGRATION, usage_status="used")
+    steps = analysis.recommended_order([jelly, daikin])
+    hacs = next(step for step in steps if step.startswith("Intégrations HACS"))
+    assert "JellyHA" not in hacs and "Daikin" in hacs
+    assert steps[-1] == "Non utilisés : à désinstaller plutôt qu'à mettre à jour : JellyHA"
+
+
+def test_enforce_levels_drops_introduction():
+    upd = analysis.presort(_upd(title="Mushroom", kind=analysis.KIND_HACS_OTHER))
+    out = analysis.enforce_levels(
+        "Voici l'audit de votre installation.\n\n### 🟢 Sans risque notable\n- **Mushroom** : ok",
+        [upd],
+    )
+    assert out.startswith("### 🟢")
+
+
+def test_merge_releases_single_for_system():
+    releases = [{"tag_name": "2026.12.1", "body": "- Fix"}, {"tag_name": "2026.12.0", "body": "old"}]
+    assert analysis.merge_releases(releases, "2026.12.0", "2026.12.1") is None
+    assert analysis.merge_releases(releases, "2026.12.0", "2026.12.1", min_count=1) == "## 2026.12.1\n\n- Fix"

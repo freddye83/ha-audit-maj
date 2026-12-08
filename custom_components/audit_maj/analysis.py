@@ -120,6 +120,42 @@ REBOOT_KEYWORDS = (
     "redémarrer l'hôte",
 )
 
+# Words that say a new behaviour is switched on without the user asking.
+DEFAULT_KEYWORDS = (
+    "enabled by default",
+    "on by default",
+    "default changed",
+    "changed the default",
+    "now the default",
+    "now default",
+    "activé par défaut",
+    "activés par défaut",
+    "activée par défaut",
+    "activées par défaut",
+)
+
+# Words that announce a migration, a merge or a replacement of the project.
+MIGRATION_KEYWORDS = (
+    "migration guide",
+    "migrate to",
+    "will be merged",
+    "merged into",
+    "merge into",
+    "will be replaced",
+    "deprecated in favor",
+    "deprecated in favour",
+    "future integration",
+    "will become",
+    "fusion",
+    "guide de migration",
+    "sera remplacé",
+    "sera fusionné",
+)
+
+# Kinds where "reboot" and "settings changed" are about the user's system.
+# On cards and integrations these words usually describe a feature.
+HOST_SIDE_KINDS = ("addon", "firmware", "other")
+
 # Reasons that forbid the 🟢 level: the AI may not put these updates there.
 REASON_PROTOCOL = "add-on de protocole : appareils coupés au redémarrage"
 REASON_FIRMWARE = "firmware : appareil indisponible pendant le flash"
@@ -130,6 +166,9 @@ REASON_SETTINGS = "réglages modifiés : les vérifier avant de démarrer"
 REASON_REBOOT = "redémarrage de l'hôte ou de l'appareil nécessaire"
 REASON_SECURITY = "correctif de sécurité mentionné"
 REASON_HOST = "hôte externe : redémarrage possible"
+REASON_DEFAULT = "nouveauté activée par défaut"
+REASON_MIGRATION = "migration, fusion ou remplacement annoncé"
+REASON_UNREAD = "notes de version non lues"
 
 # Section headings kept first when release notes are too long.
 IMPORTANT_SECTION_RE = re.compile(
@@ -328,12 +367,21 @@ def presort(update: UpdateInfo) -> UpdateInfo:
         flags.append(
             f"corrige {len(cves)} faille(s) de sécurité (CVE)" if cves else "correctif de sécurité"
         )
-    if _has_any(notes, SETTINGS_KEYWORDS):
+    host_side = update.kind in HOST_SIDE_KINDS
+    if host_side and _has_any(notes, SETTINGS_KEYWORDS):
         add(REASON_SETTINGS, is_floor=True)
         flags.append("réglages modifiés : les vérifier avant de démarrer ou d'utiliser")
-    if _has_any(notes, REBOOT_KEYWORDS):
+    if host_side and _has_any(notes, REBOOT_KEYWORDS):
         add(REASON_REBOOT, is_floor=True)
         flags.append("redémarrage de l'hôte ou de l'appareil à prévoir")
+    if _has_any(notes, DEFAULT_KEYWORDS):
+        add(REASON_DEFAULT, is_floor=True)
+        flags.append("nouveauté activée par défaut : vérifier si elle te convient")
+    if _has_any(notes, MIGRATION_KEYWORDS):
+        add(REASON_MIGRATION, is_floor=True)
+        flags.append("migration, fusion ou remplacement annoncé : à lire en détail")
+    if update.kind in (KIND_CORE, KIND_OS, KIND_SUPERVISOR) and not update.release_notes:
+        add(REASON_UNREAD, is_floor=True)
     if _ARCHIVED_RE.search(notes):
         add(REASON_ARCHIVED, is_floor=True)
     update.alerts = extract_alerts(update.release_notes)
@@ -540,8 +588,10 @@ def recommended_order(updates: list[UpdateInfo]) -> list[str]:
     single HA restart, the cards, and hosts outside HA last.
     """
     by_kind: dict[str, list[UpdateInfo]] = {}
+    unused = [u for u in updates if u.usage_status in USAGE_LABELS_FR]
     for upd in updates:
-        by_kind.setdefault(upd.kind, []).append(upd)
+        if upd not in unused:
+            by_kind.setdefault(upd.kind, []).append(upd)
     protocol = [u for u in by_kind.get(KIND_ADDON, []) if is_protocol(u)]
     addons = [u for u in by_kind.get(KIND_ADDON, []) if not is_protocol(u)]
     touched = " ".join(u.name.lower() for u in protocol + by_kind.get(KIND_FIRMWARE, []))
@@ -586,6 +636,10 @@ def recommended_order(updates: list[UpdateInfo]) -> list[str]:
             "En dernier, hors Home Assistant (NAS, hyperviseur…), avec le redémarrage de l'hôte "
             "si demandé : " + _names(by_kind[KIND_OTHER])
         )
+    if unused:
+        steps.append(
+            "Non utilisés : à désinstaller plutôt qu'à mettre à jour : " + _names(unused)
+        )
     return steps
 
 
@@ -603,13 +657,17 @@ def install_text(update: UpdateInfo) -> str | None:
 
 
 def merge_releases(
-    releases: list[dict[str, Any]], installed: str | None, latest: str | None
+    releases: list[dict[str, Any]],
+    installed: str | None,
+    latest: str | None,
+    min_count: int = 2,
 ) -> str | None:
     """Join the GitHub releases newer than installed, up to latest, newest first.
 
     `releases` are items of the GitHub API (tag_name, name, body, draft,
-    prerelease). Returns None when fewer than two releases are in range, as
-    Home Assistant already gives the notes of the latest one.
+    prerelease). Returns None when fewer than `min_count` releases are in
+    range: by default two, as Home Assistant already gives the notes of the
+    latest one.
     """
     old, new = parse_version(installed), parse_version(latest)
     if not old or not new:
@@ -624,7 +682,7 @@ def merge_releases(
             continue
         body = (release.get("body") or "").strip()
         kept.append((version, f"## {tag}\n\n{body or '(pas de notes)'}"))
-    if len(kept) < 2:
+    if len(kept) < min_count:
         return None
     kept.sort(key=lambda item: item[0], reverse=True)
     return "\n\n".join(text for _, text in kept)
@@ -668,9 +726,13 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
       If its 🟢 line names other updates too, the line stays and a 🟡 line is
       added for it.
     * Updates the AI did not mention at all are listed at the end.
+    * Any text before the first section (an introduction) is dropped.
     """
     parts = _SECTION_RE.split(body)
     intro, sections = parts[0], ["### " + part for part in parts[1:]]
+    if sections:
+        # The prompt forbids an introduction: drop any text before the first section.
+        intro = ""
     floored = [u for u in updates if u.floor_reasons]
     moved: list[str] = []
     new_sections: list[str] = []
@@ -755,13 +817,18 @@ un changement qui ne touche pas ces entités ne concerne pas l'utilisateur (dis-
 - Quand les notes couvrent plusieurs versions, résume toutes les versions, pas seulement \
 la dernière.
 - Signale toujours : correctifs de sécurité (avec le nombre de CVE), réglages à vérifier \
-avant de démarrer, redémarrage d'hôte ou d'appareil, coupure d'appareils pendant la MAJ.
+avant de démarrer, redémarrage d'hôte ou d'appareil, coupure d'appareils pendant la MAJ, \
+nouveautés activées par défaut (dis comment les désactiver si les notes l'indiquent).
+- Une migration, une fusion ou un remplacement annoncé (« migration guide », « will be \
+merged », « will be replaced »…) est IMPORTANT : mets-le dans « ⚠️ À savoir » et détaille ce qui \
+va changer, quand, et ce que l'utilisateur devra faire.
 - Une seule MAJ par ligne, avec son nom exact tel qu'écrit ci-dessous.
 - Phrases courtes et concrètes. Pas d'introduction ni de conclusion.
 
 Produis exactement ces sections, dans cet ordre (omets une section vide) :
 ### ⚠️ À savoir
-(projets archivés, avertissements importants, éléments installés mais non utilisés)
+(projets archivés, migrations ou fusions annoncées, avertissements importants, éléments \
+installés mais non utilisés)
 ### 🔴 Prudence
 (MAJ qui peuvent casser quelque chose ou couper des appareils)
 ### 🟡 À surveiller

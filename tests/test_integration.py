@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from unittest.mock import patch
 
 import pytest
@@ -56,6 +57,20 @@ def _register_ai(hass: HomeAssistant, calls: list, fail: bool = False) -> None:
     )
 
 
+def _report_sensor(hass: HomeAssistant):
+    return next(
+        s for s in hass.states.async_all("sensor")
+        if s.entity_id.startswith("sensor.audit_maj") and s.attributes.get("device_class") != "enum"
+    )
+
+
+def _status_sensor(hass: HomeAssistant):
+    return next(
+        s for s in hass.states.async_all("sensor")
+        if s.entity_id.startswith("sensor.audit_maj") and s.attributes.get("device_class") == "enum"
+    )
+
+
 async def _setup(hass: HomeAssistant) -> MockConfigEntry:
     assert await async_setup_component(hass, "persistent_notification", {})
     entry = MockConfigEntry(domain=DOMAIN, title="Audit MAJ", data={}, options=OPTIONS)
@@ -104,9 +119,16 @@ async def test_action_with_ai(hass: HomeAssistant) -> None:
         "Synology Drive (3.2.1 → 3.2.2)"
     )
 
-    sensor = next(s for s in hass.states.async_all("sensor") if s.entity_id.startswith("sensor.audit_maj"))
+    sensor = _report_sensor(hass)
     assert sensor.state == "1"
     assert sensor.attributes["report"] == report
+    status = _status_sensor(hass)
+    assert status.state == "ok"
+    assert status.attributes["reason"] is None
+    assert status.attributes["last_success"] == status.attributes["last_run"] or status.attributes["last_success"]
+    assert response["status"] == "ok"
+    # Date and time of the audit in the title.
+    assert re.search(r"## Audit des MAJ – \d+ \w+ \d{4} à \d\d:\d\d", report)
 
 
 async def test_ai_failure_falls_back(hass: HomeAssistant) -> None:
@@ -125,6 +147,32 @@ async def test_ai_failure_falls_back(hass: HomeAssistant) -> None:
     assert "503" in response["ai_error"]
     assert "Analyse IA indisponible" in response["report"]
     assert "**Contrôleur Z-Wave (1.60 → 1.70.0)**" in response["report"]
+    assert "⚠️ IA non utilisée : 503 overloaded" in response["report"]
+    assert response["status"] == "ai_failed"
+    status = _status_sensor(hass)
+    assert status.state == "ai_failed"
+    assert "503" in status.attributes["reason"]
+    assert status.attributes["last_success"] is None
+
+
+async def test_status_error_when_audit_crashes(hass: HomeAssistant) -> None:
+    """An unexpected error sets the status sensor to error, with the reason."""
+    _seed_updates(hass)
+    _register_ai(hass, [])
+    await _setup(hass)
+    with (
+        patch(
+            "custom_components.audit_maj.async_run_audit",
+            side_effect=RuntimeError("boom"),
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        await hass.services.async_call(
+            DOMAIN, "analyser", {}, blocking=True, return_response=True
+        )
+    status = _status_sensor(hass)
+    assert status.state == "error"
+    assert status.attributes["reason"] == "boom"
 
 
 async def test_category_filter(hass: HomeAssistant) -> None:
@@ -149,5 +197,5 @@ async def test_button_runs_audit(hass: HomeAssistant) -> None:
     button = next(s.entity_id for s in hass.states.async_all("button") if "audit_maj" in s.entity_id)
     await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
     await hass.async_block_till_done()
-    sensor = next(s for s in hass.states.async_all("sensor") if s.entity_id.startswith("sensor.audit_maj"))
+    sensor = _report_sensor(hass)
     assert sensor.state == "1"

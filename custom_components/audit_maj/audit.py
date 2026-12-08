@@ -30,7 +30,7 @@ from .collector import (
     async_find_usages,
     async_system_versions,
 )
-from .const import AI_ATTEMPTS, AI_RETRY_DELAYS, DEPTH_DETAILED
+from .const import AI_ATTEMPTS, AI_RETRY_DELAYS, DEPTH_DETAILED, STATUS_AI_FAILED, STATUS_OK
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +54,13 @@ class AuditResult:
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
+    def status(self) -> str:
+        """Return 'ok', or 'ai_failed' when the report is the local fallback."""
+        if self.ai_used or not self.updates:
+            return STATUS_OK
+        return STATUS_AI_FAILED
+
+    @property
     def significant_count(self) -> int:
         """Return how many updates need a look."""
         return sum(1 for u in self.updates if u.significant)
@@ -64,6 +71,7 @@ class AuditResult:
             "generated_at": self.generated_at.isoformat(),
             "total": len(self.updates),
             "significant": self.significant_count,
+            "status": self.status,
             "ai_used": self.ai_used,
             "ai_entity": self.ai_entity,
             "ai_error": self.ai_error,
@@ -73,7 +81,7 @@ class AuditResult:
 
 
 def _date_fr(when: datetime) -> str:
-    return f"{when.day} {MONTHS_FR[when.month - 1]} {when.year}"
+    return f"{when.day} {MONTHS_FR[when.month - 1]} {when.year} à {when:%H:%M}"
 
 
 async def _ask_ai(hass: HomeAssistant, entity_id: str, prompt: str) -> str:
@@ -157,6 +165,8 @@ async def async_run_audit(
             body = fallback_body(updates)
             ai_used = False
 
+    if ai_error:
+        header += f"\n\n⚠️ IA non utilisée : {ai_error}"
     # The AI writes the 🟢 list itself, with what each update brings.
     footer = report_footer(updates, include_minor=not ai_used)
     return AuditResult(

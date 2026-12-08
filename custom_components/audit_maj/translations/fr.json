@@ -59,7 +59,20 @@
       "run_audit": { "name": "Lancer l'audit" }
     },
     "sensor": {
-      "last_report": { "name": "MAJ à vérifier" }
+      "last_report": { "name": "MAJ à vérifier" },
+      "status": {
+        "name": "Statut de l'audit",
+        "state": {
+          "ok": "OK",
+          "ai_failed": "IA injoignable (rapport local)",
+          "error": "Erreur"
+        },
+        "state_attributes": {
+          "reason": { "name": "Raison" },
+          "last_run": { "name": "Dernier lancement" },
+          "last_success": { "name": "Dernier succès" }
+        }
+      }
     }
   },
   "services": {

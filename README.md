@@ -54,13 +54,17 @@ content: "{{ state_attr('sensor.audit_maj_maj_a_verifier', 'report') }}"
 
 Pour Assist, crée un script qui appelle l'action et renvoie `audit.report`, puis expose ce script à Assist.
 
+## Statut de l'audit
+
+Le capteur « Statut de l'audit » vaut `ok` (rapport écrit par l'IA), `ai_failed` (IA injoignable : rapport local de repli) ou `error` (l'audit a échoué). Ses attributs donnent la raison, l'heure du dernier lancement et celle du dernier succès. Il sert par exemple à relancer l'audit depuis une automatisation quand il n'est pas `ok`. Le titre du rapport donne la date et l'heure de l'audit.
+
 ## Données envoyées à l'IA
 
 Noms et versions des MAJ, extraits de leurs notes de version, et identifiants des entités, automatisations, scripts ou dashboards concernés. Jamais d'état de capteur, de position, de mot de passe ni de jeton. Le téléchargement des diagnostics de l'intégration montre exactement le texte envoyé lors du dernier audit.
 
 Avec l'offre gratuite de Google AI, Google peut utiliser les données envoyées pour améliorer ses modèles.
 
-## Limites connues (v0.3)
+## Limites connues (v0.4)
 
 - Pour le Core, seules les notes de la release elle-même sont lues : les breaking changes détaillés du billet de blog mensuel ne sont pas encore récupérés.
 - Les MAJ hors Home Assistant (Synology, Proxmox) n'ont souvent pas de notes : le rapport le signale.

@@ -28,3 +28,9 @@ NOTIFICATION_ID: Final = "audit_maj_report"
 AI_ATTEMPTS: Final = 3
 AI_RETRY_DELAYS: Final = (10, 30)
 RELEASE_NOTES_TIMEOUT: Final = 30
+
+# Outcome of the last audit (sensor "Statut de l'audit").
+STATUS_OK: Final = "ok"
+STATUS_AI_FAILED: Final = "ai_failed"
+STATUS_ERROR: Final = "error"
+STATUSES: Final = [STATUS_OK, STATUS_AI_FAILED, STATUS_ERROR]

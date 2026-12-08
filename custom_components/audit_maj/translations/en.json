@@ -59,7 +59,20 @@
       "run_audit": { "name": "Run audit" }
     },
     "sensor": {
-      "last_report": { "name": "Updates to review" }
+      "last_report": { "name": "Updates to review" },
+      "status": {
+        "name": "Audit status",
+        "state": {
+          "ok": "OK",
+          "ai_failed": "AI unreachable (local report)",
+          "error": "Error"
+        },
+        "state_attributes": {
+          "reason": { "name": "Reason" },
+          "last_run": { "name": "Last run" },
+          "last_success": { "name": "Last success" }
+        }
+      }
     }
   },
   "services": {

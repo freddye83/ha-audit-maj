@@ -43,6 +43,12 @@ MAX_ENTITIES_PER_INTEGRATION = 150
 MAX_USAGES_PER_UPDATE = 15
 MAX_ENTITIES_IN_PROMPT = 30
 GITHUB_RELEASES_URL = "https://api.github.com/repos/{repo}/releases?per_page=50"
+# Where the HA system publishes its release notes, when the update entity has none.
+SYSTEM_REPOS = {
+    KIND_CORE: "home-assistant/core",
+    KIND_OS: "home-assistant/operating-system",
+    KIND_SUPERVISOR: "home-assistant/supervisor",
+}
 _GITHUB_REPO_RE = re.compile(r"github\.com/([^/\s]+)/([^/\s#?]+)", re.IGNORECASE)
 
 
@@ -198,14 +204,21 @@ async def async_fetch_intermediate_releases(
 
     Home Assistant only gives the notes of the latest release. For GitHub
     projects that skip versions, read the releases list (public API, no
-    token) and keep the ones newer than the installed version.
+    token) and keep the ones newer than the installed version. Core, OS and
+    Supervisor updates that come without notes are read from their GitHub
+    repositories too.
     """
     session = async_get_clientsession(hass)
     semaphore = asyncio.Semaphore(4)
 
     async def _one(update: UpdateInfo) -> None:
-        repo = _repo_key(update.release_url)
-        if not repo or not _skips_versions(update.installed_version, update.latest_version):
+        system_repo = SYSTEM_REPOS.get(update.kind) if not update.release_notes else None
+        repo = system_repo or _repo_key(update.release_url)
+        if not repo:
+            return
+        if not system_repo and not _skips_versions(
+            update.installed_version, update.latest_version
+        ):
             return
         try:
             async with semaphore, asyncio.timeout(RELEASE_NOTES_TIMEOUT):
@@ -222,7 +235,13 @@ async def async_fetch_intermediate_releases(
             return
         if not isinstance(releases, list):
             return
-        merged = merge_releases(releases, update.installed_version, update.latest_version)
+        merged = merge_releases(
+            releases,
+            update.installed_version,
+            update.latest_version,
+            # Core, OS, Supervisor without notes: one release is already a gain.
+            min_count=1 if system_repo else 2,
+        )
         if merged:
             update.release_notes = merged
 

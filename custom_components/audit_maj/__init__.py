@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 import logging
 
 import voluptuous as vol
@@ -22,6 +23,7 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
 from .analysis import ALL_CATEGORIES
 from .audit import AuditResult, async_run_audit
@@ -41,6 +43,8 @@ from .const import (
     DOMAIN,
     NOTIFICATION_ID,
     SERVICE_ANALYZE,
+    STATUS_ERROR,
+    STATUS_OK,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -64,6 +68,11 @@ class AuditMajData:
     entry: ConfigEntry
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_result: AuditResult | None = None
+    # Outcome of the last run, failed runs included.
+    last_status: str | None = None
+    last_status_reason: str | None = None
+    last_run: datetime | None = None
+    last_success: datetime | None = None
     _listeners: list[Callable[[], None]] = field(default_factory=list)
 
     @callback
@@ -87,14 +96,26 @@ class AuditMajData:
             raise HomeAssistantError("Un audit est déjà en cours")
         options = {**self.entry.data, **self.entry.options}
         async with self.lock:
-            result = await async_run_audit(
-                hass,
-                ai_entity=options.get(CONF_AI_TASK_ENTITY, DEFAULT_AI_TASK_ENTITY),
-                categories=categories or options.get(CONF_CATEGORIES, ALL_CATEGORIES),
-                depth=depth or options.get(CONF_DEPTH, DEFAULT_DEPTH),
-                entity_ids=entity_ids,
-            )
+            self.last_run = dt_util.now()
+            try:
+                result = await async_run_audit(
+                    hass,
+                    ai_entity=options.get(CONF_AI_TASK_ENTITY, DEFAULT_AI_TASK_ENTITY),
+                    categories=categories or options.get(CONF_CATEGORIES, ALL_CATEGORIES),
+                    depth=depth or options.get(CONF_DEPTH, DEFAULT_DEPTH),
+                    entity_ids=entity_ids,
+                )
+            except Exception as err:
+                _LOGGER.exception("Audit failed")
+                self.last_status = STATUS_ERROR
+                self.last_status_reason = str(err) or type(err).__name__
+                self._notify_listeners()
+                raise
         self.last_result = result
+        self.last_status = result.status
+        self.last_status_reason = result.ai_error
+        if result.status == STATUS_OK:
+            self.last_success = result.generated_at
         if options.get(CONF_NOTIFY, DEFAULT_NOTIFY):
             persistent_notification.async_create(
                 hass,
@@ -102,9 +123,13 @@ class AuditMajData:
                 title=f"Audit des MAJ ({len(result.updates)})",
                 notification_id=NOTIFICATION_ID,
             )
+        self._notify_listeners()
+        return result
+
+    @callback
+    def _notify_listeners(self) -> None:
         for listener in list(self._listeners):
             listener()
-        return result
 
 
 type AuditMajConfigEntry = ConfigEntry[AuditMajData]

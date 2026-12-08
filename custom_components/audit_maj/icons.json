@@ -1,7 +1,13 @@
 {
   "entity": {
     "button": { "run_audit": { "default": "mdi:update" } },
-    "sensor": { "last_report": { "default": "mdi:clipboard-text-clock" } }
+    "sensor": {
+      "last_report": { "default": "mdi:clipboard-text-clock" },
+      "status": {
+        "default": "mdi:check-circle-outline",
+        "state": { "ai_failed": "mdi:robot-off-outline", "error": "mdi:alert-circle-outline" }
+      }
+    }
   },
   "services": {
     "analyser": { "service": "mdi:update" }
