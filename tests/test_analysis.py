@@ -348,3 +348,75 @@ def test_merge_releases_single_for_system():
     releases = [{"tag_name": "2026.12.1", "body": "- Fix"}, {"tag_name": "2026.12.0", "body": "old"}]
     assert analysis.merge_releases(releases, "2026.12.0", "2026.12.1") is None
     assert analysis.merge_releases(releases, "2026.12.0", "2026.12.1", min_count=1) == "## 2026.12.1\n\n- Fix"
+
+
+MATTERBRIDGE_NOTES = (
+    "# Changelog\n\n> [!WARNING]\n> This release requires Supervisor **2026.07.1** or later. "
+    "Update the Supervisor before updating the app.\n\n## 2026.12.1 - 2026-12-04\n\n- Updated matterbridge."
+)
+RENAMER_NOTES = (
+    "# v4.6.2  - Entity Renamer 4.6.2\n\n\n"
+    "- Add a dismissible, reopenable migration notice and guide for the planned\n"
+    "  move to one Integration package. The existing card and registry workflow\n"
+    "  continue unchanged; no migration action is required now.\n"
+    "- State that the current Dashboard installation and card continue to work\n"
+    "  during the transition. After that transition, the Dashboard listing will be\n"
+    "  withdrawn from the HACS catalogue.\n"
+    "- Direct administrators to make a full Home Assistant backup and follow the\n"
+    "  migration guide when the next Entity Renamer HACS update appears.\n"
+)
+
+
+def test_requirement_already_met_and_not_met():
+    upd = analysis.presort(_upd(title="Matterbridge", kind=analysis.KIND_ADDON,
+                                release_notes=MATTERBRIDGE_NOTES))
+    lines = analysis.check_requirements(upd, {"core": "2026.12.0", "supervisor": "2026.12.0"})
+    assert lines == ["exigence Supervisor ≥ 2026.07.1 : déjà remplie (installé : 2026.12.0), rien à faire"]
+    assert lines[0] in upd.local_flags
+    prompt = analysis.build_prompt([upd], system={"supervisor": "2026.12.0"})
+    assert "Exigences vérifiées localement : exigence Supervisor ≥ 2026.07.1 : déjà remplie" in prompt
+    old = analysis.presort(_upd(kind=analysis.KIND_ADDON, release_notes=MATTERBRIDGE_NOTES))
+    assert "NON remplie" in analysis.check_requirements(old, {"supervisor": "2026.06.0"})[0]
+    # A version without a requirement word is not a requirement.
+    plain = analysis.presort(_upd(release_notes="Tested with Home Assistant 2026.12.0."))
+    assert analysis.check_requirements(plain, {"core": "2026.11.0"}) == []
+
+
+def test_migration_goes_to_attention_section_with_excerpt():
+    renamer = analysis.presort(_upd(title="Entity Renamer", kind=analysis.KIND_HACS_OTHER,
+                                    installed_version="v4.6.1", latest_version="v4.6.2",
+                                    release_notes=RENAMER_NOTES))
+    assert "withdrawn from the HACS catalogue" in renamer.migration_excerpt
+    assert "full Home Assistant backup" in renamer.migration_excerpt
+    body = "### ⚠️ À savoir\n- **JellyHA** : inutilisé.\n\n### 🟡 À surveiller\n- **Entity Renamer (v4.6.1 → v4.6.2)** : fusion."
+    out = analysis.enforce_levels(body, [renamer])
+    warn = out[: out.index("### 🟡")]
+    assert "**Entity Renamer (v4.6.1 → v4.6.2)** : migration, fusion ou remplacement annoncé" in warn
+    # No attention section from the AI: one is created first.
+    out2 = analysis.enforce_levels("### 🟢 Sans risque notable\n- **Entity Renamer** : ok", [renamer])
+    assert out2.startswith("### ⚠️ À savoir\n- **Entity Renamer")
+
+
+def test_unused_left_out_of_restarts():
+    jelly = _upd(title="JellyHA", kind=analysis.KIND_HACS_INTEGRATION, usage_status="unused")
+    daikin = _upd(title="Daikin", kind=analysis.KIND_HACS_INTEGRATION, usage_status="used")
+    summary = analysis.restart_summary([jelly, daikin])
+    assert summary["home_assistant"] == ["Daikin"]
+
+
+def test_core_changes_for_installed_integrations():
+    notes = (
+        "- Fix ZHA group refresh ([@a] - [#100]) ([zha docs])\n"
+        "- Bump pymodbus ([@b] - [#101]) ([modbus docs])\n"
+        "- Fix Z-Wave and MQTT discovery ([@c] - [#102]) ([zwave_js docs]) ([mqtt docs])\n"
+        "- Untagged line\n"
+    )
+    lines, total = analysis.core_changes_for(notes, {"zha", "mqtt", "sensor"})
+    assert total == 3
+    assert lines == ["zha : Fix ZHA group refresh", "mqtt : Fix Z-Wave and MQTT discovery"]
+    core = analysis.presort(_upd(title="Home Assistant Core", kind=analysis.KIND_CORE,
+                                 installed_version="2026.12.0", latest_version="2026.12.1",
+                                 release_notes=notes))
+    core.relevant_changes, core.relevant_total = lines, total
+    prompt = analysis.build_prompt([core])
+    assert "Concerne tes intégrations (2 changement(s) sur 3) :\n- zha : Fix ZHA group refresh" in prompt

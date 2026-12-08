@@ -150,7 +150,44 @@ MIGRATION_KEYWORDS = (
     "guide de migration",
     "sera remplacé",
     "sera fusionné",
+    "migration notice",
+    "planned move",
+    "will be withdrawn",
+    "withdrawn from",
 )
+
+# "requires Supervisor 2026.07.1 or later", "Home Assistant 2026.10 minimum"…
+_REQUIREMENT_RE = re.compile(
+    r"(?P<what>home assistant os|haos|supervisor|home assistant core|home assistant|\bcore\b|\bos\b)"
+    r"[^\n.]{0,40}?(?P<version>20\d\d\.\d{1,2}(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+REQUIREMENT_WORDS = (
+    "require",
+    "minimum",
+    "at least",
+    "or later",
+    "or newer",
+    "or higher",
+    ">=",
+    "≥",
+    "nécessite",
+    "au moins",
+)
+REQUIREMENT_TARGETS = {
+    "home assistant os": "os",
+    "haos": "os",
+    "os": "os",
+    "supervisor": "supervisor",
+    "home assistant core": "core",
+    "home assistant": "core",
+    "core": "core",
+}
+
+# Home Assistant Core release lines tag the integrations they touch: "([zha docs])".
+_DOCS_TAG_RE = re.compile(r"\[([a-z0-9_]+) docs\]")
+_AUTHOR_PR_RE = re.compile(r"\(\[@[^\]]+\][^)]*\)")
+MAX_CORE_CHANGES = 60
 
 # Kinds where "reboot" and "settings changed" are about the user's system.
 # On cards and integrations these words usually describe a feature.
@@ -212,6 +249,13 @@ class UpdateInfo:
     floor_reasons: list[str] = field(default_factory=list)
     # Points always shown in the report: security, settings, reboot.
     local_flags: list[str] = field(default_factory=list)
+    # Passages of the notes that announce a migration or a merge.
+    migration_excerpt: str | None = None
+    # Version requirements checked against the installed system.
+    requirements: list[str] = field(default_factory=list)
+    # Home Assistant Core: the changes that touch the user's integrations.
+    relevant_changes: list[str] = field(default_factory=list)
+    relevant_total: int = 0
 
     @property
     def name(self) -> str:
@@ -377,9 +421,11 @@ def presort(update: UpdateInfo) -> UpdateInfo:
     if _has_any(notes, DEFAULT_KEYWORDS):
         add(REASON_DEFAULT, is_floor=True)
         flags.append("nouveauté activée par défaut : vérifier si elle te convient")
+    update.migration_excerpt = None
     if _has_any(notes, MIGRATION_KEYWORDS):
         add(REASON_MIGRATION, is_floor=True)
         flags.append("migration, fusion ou remplacement annoncé : à lire en détail")
+        update.migration_excerpt = migration_excerpt(notes)
     if update.kind in (KIND_CORE, KIND_OS, KIND_SUPERVISOR) and not update.release_notes:
         add(REASON_UNREAD, is_floor=True)
     if _ARCHIVED_RE.search(notes):
@@ -405,6 +451,97 @@ def presort(update: UpdateInfo) -> UpdateInfo:
 def is_protocol(update: UpdateInfo) -> bool:
     """Return True for an add-on that carries a home automation protocol."""
     return _has_any(update.name, PROTOCOL_KEYWORDS)
+
+
+def _note_items(notes: str) -> list[str]:
+    """Split notes into bullets and paragraphs, wrapped lines joined."""
+    items: list[str] = []
+    current: list[str] = []
+    for line in notes.replace("\r\n", "\n").split("\n"):
+        stripped = line.strip()
+        starts_item = re.match(r"^([-*]|\d+\.)\s+", stripped) or stripped.startswith("#")
+        if not stripped or starts_item:
+            if current:
+                items.append(" ".join(current))
+            current = []
+            if not stripped:
+                continue
+            stripped = re.sub(r"^([-*]|\d+\.)\s+", "", stripped).lstrip("#").strip()
+        current.append(stripped)
+    if current:
+        items.append(" ".join(current))
+    return [re.sub(r"\s+", " ", item).strip() for item in items if item.strip()]
+
+
+def migration_excerpt(notes: str, limit: int = 700) -> str | None:
+    """Return the passages of the notes that announce a migration or a merge."""
+    kept: list[str] = []
+    for item in _note_items(notes):
+        if _has_any(item, MIGRATION_KEYWORDS):
+            kept.append(item)
+    if not kept:
+        return None
+    text = " … ".join(kept)
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def check_requirements(update: UpdateInfo, system: dict[str, str] | None) -> list[str]:
+    """Compare the version requirements in the notes with the installed system.
+
+    Fills update.requirements and adds a local flag, so the report never asks
+    to update something that is already recent enough.
+    """
+    update.requirements = []
+    if not update.release_notes or not system:
+        return update.requirements
+    notes = update.release_notes
+    seen: set[tuple[str, str]] = set()
+    for match in _REQUIREMENT_RE.finditer(notes):
+        context = notes[max(0, match.start() - 60) : match.end() + 30].lower()
+        if not any(word in context for word in REQUIREMENT_WORDS):
+            continue
+        target = REQUIREMENT_TARGETS.get(match.group("what").lower())
+        installed = system.get(target or "")
+        key = (target or "", match.group("version"))
+        if not target or not installed or key in seen:
+            continue
+        seen.add(key)
+        label = {"os": "Home Assistant OS", "supervisor": "Supervisor", "core": "Home Assistant Core"}[target]
+        needed = match.group("version")
+        if parse_version(installed) >= parse_version(needed):
+            line = f"exigence {label} ≥ {needed} : déjà remplie (installé : {installed}), rien à faire"
+        else:
+            line = f"exigence {label} ≥ {needed} : NON remplie (installé : {installed}), mettre à jour {label} d'abord"
+        update.requirements.append(line)
+        if line not in update.local_flags:
+            update.local_flags.append(line)
+    return update.requirements
+
+
+def core_changes_for(notes: str | None, domains: set[str]) -> tuple[list[str], int]:
+    """Return the Core changelog lines that touch the user's integrations.
+
+    Home Assistant Core release lines end with one "([domain docs])" tag per
+    integration. Returns the matching lines, cleaned ("zha : Fix …"), and the
+    number of tagged lines.
+    """
+    if not notes:
+        return [], 0
+    relevant: list[str] = []
+    total = 0
+    for line in notes.replace("\r\n", "\n").split("\n"):
+        tags = _DOCS_TAG_RE.findall(line)
+        if not tags:
+            continue
+        total += 1
+        touched = [tag for tag in tags if tag in domains]
+        if not touched:
+            continue
+        text = _AUTHOR_PR_RE.sub("", line)
+        text = re.sub(r"\(\[[a-z0-9_]+ docs\]\)", "", text)
+        text = re.sub(r"\s+", " ", text.strip().lstrip("-*").strip())
+        relevant.append(f"{', '.join(dict.fromkeys(touched))} : {text}")
+    return relevant[:MAX_CORE_CHANGES], total
 
 
 def trim_notes(notes: str | None, limit: int = MAX_NOTES_CHARS) -> str:
@@ -453,6 +590,9 @@ def restart_summary(updates: list[UpdateInfo]) -> dict[str, list[str]]:
         "browser": [],
     }
     for upd in updates:
+        if upd.usage_status in USAGE_LABELS_FR:
+            # Unused items are to be removed, not updated.
+            continue
         if upd.kind in (KIND_CORE, KIND_OS, KIND_SUPERVISOR, KIND_HACS_INTEGRATION):
             summary["home_assistant"].append(upd.name)
         elif upd.kind == KIND_ADDON:
@@ -497,10 +637,19 @@ def attention_lines(updates: list[UpdateInfo]) -> list[str]:
         if "projet archivé ou plus maintenu" in upd.reasons or upd.alerts:
             alert = upd.alerts[0] if upd.alerts else "le projet est archivé ou plus maintenu"
             lines.append(f"- **{upd.name} ({upd.version_change})** : {alert}")
+    lines += [migration_line(upd) for upd in updates if upd.migration_excerpt]
     for upd in updates:
         if upd.usage_status in USAGE_LABELS_FR:
             lines.append(f"- **{upd.name}** : {USAGE_LABELS_FR[upd.usage_status]}.")
     return lines
+
+
+def migration_line(update: UpdateInfo) -> str:
+    """Return the '⚠️ À savoir' line of an announced migration or merge."""
+    return (
+        f"- **{update.name} ({update.version_change})** : migration, fusion ou remplacement "
+        f"annoncé. Extrait des notes : « {update.migration_excerpt} »"
+    )
 
 
 def usage_text(update: UpdateInfo) -> str:
@@ -727,6 +876,7 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
       added for it.
     * Updates the AI did not mention at all are listed at the end.
     * Any text before the first section (an introduction) is dropped.
+    * Announced migrations are added to "⚠️ À savoir" when the AI left them out.
     """
     parts = _SECTION_RE.split(body)
     intro, sections = parts[0], ["### " + part for part in parts[1:]]
@@ -783,6 +933,22 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
             new_sections.insert(index, "### 🟡 À surveiller\n")
         new_sections[index] = new_sections[index].rstrip("\n") + "\n" + "\n".join(moved) + "\n"
 
+    # Announced migrations always appear in "⚠️ À savoir", with the notes' own words.
+    migrations = [u for u in updates if u.migration_excerpt]
+    if migrations:
+        warn = next(
+            (i for i, sec in enumerate(new_sections) if _level_of(sec.partition("\n")[0]) == "warn"),
+            None,
+        )
+        if warn is None:
+            new_sections.insert(0, "### ⚠️ À savoir\n")
+            warn = 0
+        lines = [
+            migration_line(u) for u in migrations if not _mentioned(u, new_sections[warn])
+        ]
+        if lines:
+            new_sections[warn] = new_sections[warn].rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+
     result = intro + "\n".join(sec.rstrip("\n") + "\n" for sec in new_sections)
     missing = [u for u in updates if not _mentioned(u, result)]
     if missing:
@@ -822,6 +988,11 @@ nouveautés activées par défaut (dis comment les désactiver si les notes l'in
 - Une migration, une fusion ou un remplacement annoncé (« migration guide », « will be \
 merged », « will be replaced »…) est IMPORTANT : mets-le dans « ⚠️ À savoir » et détaille ce qui \
 va changer, quand, et ce que l'utilisateur devra faire.
+- Les « Exigences vérifiées localement » font foi : une exigence « déjà remplie » ne \
+demande AUCUNE action, ne la présente pas comme un risque.
+- Pour Home Assistant Core, détaille un par un les changements de « Concerne tes \
+intégrations » (intégration, ce qui change, impact), en sous-puces, même si la MAJ est en 🟢 ; \
+résume le reste en une phrase.
 - Une seule MAJ par ligne, avec son nom exact tel qu'écrit ci-dessous.
 - Phrases courtes et concrètes. Pas d'introduction ni de conclusion.
 
@@ -893,6 +1064,19 @@ def build_prompt(
         if upd.entity_count:
             more = f" (+{upd.entity_count - len(upd.entities)} autres)" if upd.entity_count > len(upd.entities) else ""
             block.append(f"Entités ({upd.entity_count}) : {', '.join(upd.entities)}{more}")
+        if upd.requirements:
+            block.append("Exigences vérifiées localement : " + " ; ".join(upd.requirements))
+        if upd.relevant_changes:
+            block.append(
+                f"Concerne tes intégrations ({len(upd.relevant_changes)} changement(s) "
+                f"sur {upd.relevant_total}) :\n"
+                + "\n".join(f"- {line}" for line in upd.relevant_changes)
+            )
+        elif upd.kind == KIND_CORE and upd.relevant_total:
+            block.append(
+                f"Concerne tes intégrations : aucun des {upd.relevant_total} changements "
+                "ne touche une intégration que tu utilises"
+            )
         if upd.local_flags:
             block.append("Relevé localement : " + " ; ".join(upd.local_flags))
         if upd.alerts:

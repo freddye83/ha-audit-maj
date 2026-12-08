@@ -10,8 +10,9 @@ Intégration Home Assistant qui, sur demande, liste les mises à jour disponible
 2. **Pré-tri local, sans IA** : signaux de risque (firmwares, versions majeures, add-ons de protocole, suppressions, migrations, sécurité), projets archivés ou plus maintenus, et blocs d'avertissement (`[!WARNING]`, `[!CAUTION]`, `[!IMPORTANT]`) des notes. Les correctifs de sécurité (nombre de CVE), les réglages à vérifier et les redémarrages d'hôte ou d'appareil sont toujours repris dans le rapport. Les MAJ qui portent un de ces signaux, un firmware, un add-on de protocole, une version majeure ou un projet archivé ont un **niveau minimum 🟡**.
 3. **Croisement avec ta configuration** : où les entités et les cartes sont utilisées (automatisations, scripts, dashboards), et quelles intégrations ou cartes HACS sont installées mais utilisées nulle part ou pas configurées.
 4. **Analyse IA** (le prompt donne aussi les versions installées de Core, Supervisor et OS, le type d'installation HACS, les entités de chaque intégration et un ordre de base) via l'action `ai_task.generate_data`, avec l'entité AI Task de ton choix (Google AI Task, Claude via l'intégration Anthropic, Ollama…). Chaque MAJ est décrite : ce qu'elle apporte, son impact et l'action conseillée.
-5. **Contrôle local de la réponse** : une MAJ classée 🟢 par l'IA malgré un niveau minimum 🟡 est reclassée, avec la raison, et les MAJ oubliées par l'IA sont listées.
-6. **Rapport** : sections ⚠️ À savoir, 🔴 Prudence, 🟡 À surveiller, 🟢 Sans risque notable (avec ce que chaque MAJ apporte), ordre conseillé (sauvegarde complète et NVM Z-Wave, add-ons de protocole avant les firmwares, un seul redémarrage après les intégrations HACS, hôtes externes en dernier), points relevés automatiquement, redémarrages à prévoir, notes non lues.
+5. **Vérifications locales transmises à l'IA** : les exigences de version des notes (« requires Supervisor 2026.07.1 ») sont comparées aux versions installées, et pour Home Assistant Core, les changements qui touchent les intégrations que tu utilises (repérés par leurs balises « [domaine docs] ») sont listés pour être détaillés un par un.
+6. **Contrôle local de la réponse** : une MAJ classée 🟢 par l'IA malgré un niveau minimum 🟡 est reclassée, avec la raison, les MAJ oubliées par l'IA sont listées, et les migrations ou fusions annoncées sont ajoutées dans « ⚠️ À savoir » avec l'extrait des notes.
+7. **Rapport** : sections ⚠️ À savoir, 🔴 Prudence, 🟡 À surveiller, 🟢 Sans risque notable (avec ce que chaque MAJ apporte), ordre conseillé (sauvegarde complète et NVM Z-Wave, add-ons de protocole avant les firmwares, un seul redémarrage après les intégrations HACS, hôtes externes en dernier), points relevés automatiquement, redémarrages à prévoir, notes non lues.
 
 Si l'IA ne répond pas (quota, surcharge), trois tentatives sont faites, puis un rapport est produit à partir du seul pré-tri local.
 
@@ -64,7 +65,7 @@ Noms et versions des MAJ, extraits de leurs notes de version, et identifiants de
 
 Avec l'offre gratuite de Google AI, Google peut utiliser les données envoyées pour améliorer ses modèles.
 
-## Limites connues (v0.4)
+## Limites connues (v0.5)
 
 - Pour le Core, seules les notes de la release elle-même sont lues : les breaking changes détaillés du billet de blog mensuel ne sont pas encore récupérés.
 - Les MAJ hors Home Assistant (Synology, Proxmox) n'ont souvent pas de notes : le rapport le signale.

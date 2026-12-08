@@ -187,6 +187,13 @@ def async_system_versions(hass: HomeAssistant) -> dict[str, str]:
     return {key: value for key, value in versions.items() if value}
 
 
+def installed_domains(hass: HomeAssistant) -> set[str]:
+    """Return the integrations set up in Home Assistant (loaded or configured)."""
+    domains = {part for component in hass.config.components for part in component.split(".")}
+    domains.update(entry.domain for entry in hass.config_entries.async_entries())
+    return domains
+
+
 def _skips_versions(installed: str | None, latest: str | None) -> bool:
     """Return True when at least one release probably sits between the two."""
     old, new = parse_version(installed), parse_version(latest)

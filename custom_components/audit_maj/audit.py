@@ -13,8 +13,11 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .analysis import (
+    KIND_CORE,
     UpdateInfo,
     assemble_report,
+    check_requirements,
+    core_changes_for,
     build_prompt,
     enforce_levels,
     fallback_body,
@@ -29,6 +32,7 @@ from .collector import (
     async_fetch_release_notes,
     async_find_usages,
     async_system_versions,
+    installed_domains,
 )
 from .const import AI_ATTEMPTS, AI_RETRY_DELAYS, DEPTH_DETAILED, STATUS_AI_FAILED, STATUS_OK
 
@@ -142,6 +146,22 @@ async def async_run_audit(
         for update in significant:
             presort(update)
 
+    # Checked after the pre-sort, which resets the local flags.
+    system = async_system_versions(hass)
+    domains = installed_domains(hass)
+    for update in updates:
+        check_requirements(update, system)
+        if update.kind == KIND_CORE:
+            update.relevant_changes, update.relevant_total = core_changes_for(
+                update.release_notes, domains
+            )
+            if update.relevant_changes:
+                touched = sorted({line.split(" : ", 1)[0] for line in update.relevant_changes})
+                update.local_flags.append(
+                    f"{len(update.relevant_changes)} changement(s) concernent tes intégrations : "
+                    + ", ".join(touched)
+                )
+
     header = report_header(updates, _date_fr(now))
     if not updates:
         return AuditResult(now, header, updates, False, ai_entity)
@@ -154,7 +174,7 @@ async def async_run_audit(
         body = fallback_body(updates)
         ai_used = False
     else:
-        prompt = build_prompt(updates, system=async_system_versions(hass))
+        prompt = build_prompt(updates, system=system)
         try:
             body = await _ask_ai(hass, ai_entity, prompt)
             ai_used = True
