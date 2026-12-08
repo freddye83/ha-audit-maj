@@ -92,6 +92,44 @@ _HEADING_VERSION_RE = re.compile(r"(?<![\d.])v?(\d+(?:\.\d+)+)")
 
 # Words that point to a security fix.
 SECURITY_KEYWORDS = ("security", "cve-", "vulnerab", "sécurité")
+_CVE_RE = re.compile(r"\bCVE-\d{4}-\d{3,}\b", re.IGNORECASE)
+
+# Words that say the settings must be checked before the update is used.
+SETTINGS_KEYWORDS = (
+    "settings changed",
+    "settings have changed",
+    "options changed",
+    "configuration changed",
+    "config changed",
+    "no longer apply",
+    "check them before",
+    "check your settings",
+    "reconfigure",
+    "réglages modifiés",
+    "paramètres modifiés",
+)
+
+# Words that say a host or a device must be rebooted.
+REBOOT_KEYWORDS = (
+    "reboot",
+    "kernel",
+    "restart required",
+    "requires a restart",
+    "full restart",
+    "redémarrage nécessaire",
+    "redémarrer l'hôte",
+)
+
+# Reasons that forbid the 🟢 level: the AI may not put these updates there.
+REASON_PROTOCOL = "add-on de protocole : appareils coupés au redémarrage"
+REASON_FIRMWARE = "firmware : appareil indisponible pendant le flash"
+REASON_MAJOR = "version majeure"
+REASON_ARCHIVED = "projet archivé ou plus maintenu"
+REASON_ALERT = "avertissement important dans les notes"
+REASON_SETTINGS = "réglages modifiés : les vérifier avant de démarrer"
+REASON_REBOOT = "redémarrage de l'hôte ou de l'appareil nécessaire"
+REASON_SECURITY = "correctif de sécurité mentionné"
+REASON_HOST = "hôte externe : redémarrage possible"
 
 # Section headings kept first when release notes are too long.
 IMPORTANT_SECTION_RE = re.compile(
@@ -124,10 +162,17 @@ class UpdateInfo:
     usages: dict[str, list[str]] = field(default_factory=dict)
     # "used", "unused", "not_configured", or None when not checked.
     usage_status: str | None = None
+    # Entities of the integration ("climate.salon_room_temperature", ...).
+    entities: list[str] = field(default_factory=list)
+    entity_count: int = 0
     # Filled by presort().
     significant: bool = False
     reasons: list[str] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
+    # Reasons that keep the update out of 🟢 (subset of reasons).
+    floor_reasons: list[str] = field(default_factory=list)
+    # Points always shown in the report: security, settings, reboot.
+    local_flags: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -158,6 +203,8 @@ class UpdateInfo:
             "significant": self.significant,
             "reasons": self.reasons,
             "alerts": self.alerts,
+            "floor_reasons": self.floor_reasons,
+            "local_flags": self.local_flags,
             "usage_status": self.usage_status,
             "usages": self.usages,
         }
@@ -246,41 +293,70 @@ def _has_any(text: str, words: tuple[str, ...]) -> bool:
 
 
 def presort(update: UpdateInfo) -> UpdateInfo:
-    """Mark the update significant or minor, with the reasons, in French."""
+    """Mark the update significant or minor, with the reasons, in French.
+
+    Also fills floor_reasons (the update may not be classed 🟢) and
+    local_flags (points shown in the report even if the AI misses them).
+    """
     reasons: list[str] = []
+    floor: list[str] = []
+    flags: list[str] = []
     notes = (update.release_notes or "") + "\n" + (update.release_summary or "")
     bump = version_bump(update.installed_version, update.latest_version)
 
+    def add(reason: str, *, is_floor: bool = False) -> None:
+        if reason not in reasons:
+            reasons.append(reason)
+        if is_floor and reason not in floor:
+            floor.append(reason)
+
     if update.kind in (KIND_CORE, KIND_OS, KIND_SUPERVISOR):
-        reasons.append("mise à jour du système Home Assistant")
+        add("mise à jour du système Home Assistant")
     if update.kind == KIND_FIRMWARE:
-        reasons.append("firmware : appareil indisponible pendant le flash")
-    if update.kind == KIND_ADDON and _has_any(update.name, PROTOCOL_KEYWORDS):
-        reasons.append("add-on de protocole : appareils coupés au redémarrage")
+        add(REASON_FIRMWARE, is_floor=True)
+    if update.kind == KIND_ADDON and is_protocol(update):
+        add(REASON_PROTOCOL, is_floor=True)
     if bump == "major":
-        reasons.append("version majeure")
+        add(REASON_MAJOR, is_floor=True)
     if minor_steps(update.installed_version, update.latest_version) >= 3:
-        reasons.append("plusieurs versions sautées")
+        add("plusieurs versions sautées")
     if _has_any(notes, RISK_KEYWORDS):
-        reasons.append("les notes signalent des changements à vérifier")
+        add("les notes signalent des changements à vérifier")
     if _has_any(notes, SECURITY_KEYWORDS):
-        reasons.append("correctif de sécurité mentionné")
+        cves = {cve.upper() for cve in _CVE_RE.findall(notes)}
+        add(REASON_SECURITY, is_floor=True)
+        flags.append(
+            f"corrige {len(cves)} faille(s) de sécurité (CVE)" if cves else "correctif de sécurité"
+        )
+    if _has_any(notes, SETTINGS_KEYWORDS):
+        add(REASON_SETTINGS, is_floor=True)
+        flags.append("réglages modifiés : les vérifier avant de démarrer ou d'utiliser")
+    if _has_any(notes, REBOOT_KEYWORDS):
+        add(REASON_REBOOT, is_floor=True)
+        flags.append("redémarrage de l'hôte ou de l'appareil à prévoir")
     if _ARCHIVED_RE.search(notes):
-        reasons.append("projet archivé ou plus maintenu")
+        add(REASON_ARCHIVED, is_floor=True)
     update.alerts = extract_alerts(update.release_notes)
     if update.alerts:
-        reasons.append("avertissement important dans les notes")
+        add(REASON_ALERT, is_floor=True)
     if update.kind == KIND_OTHER and not update.release_notes:
         # Hosts outside HA (NAS, hypervisor) may reboot; keep them visible.
         if _has_any(notes, ("reboot", "redémarr", "kernel", "package")):
-            reasons.append("hôte externe : redémarrage possible")
+            add(REASON_HOST)
     # Being used is not a risk by itself: it only matters next to another signal.
     if reasons and update.usages:
-        reasons.append("éléments utilisés dans ta configuration")
+        add("éléments utilisés dans ta configuration")
 
     update.reasons = reasons
+    update.floor_reasons = floor
+    update.local_flags = flags
     update.significant = bool(reasons)
     return update
+
+
+def is_protocol(update: UpdateInfo) -> bool:
+    """Return True for an add-on that carries a home automation protocol."""
+    return _has_any(update.name, PROTOCOL_KEYWORDS)
 
 
 def trim_notes(notes: str | None, limit: int = MAX_NOTES_CHARS) -> str:
@@ -390,12 +466,26 @@ def usage_text(update: UpdateInfo) -> str:
     return "non vérifié"
 
 
-def report_footer(updates: list[UpdateInfo], include_minor: bool = True) -> str:
-    """Return the sections computed locally: minor list, restarts, unread notes."""
+def flag_lines(updates: list[UpdateInfo]) -> list[str]:
+    """Return one line per update with a security, settings or reboot point."""
+    return [
+        f"- **{upd.name} ({upd.version_change})** : {' ; '.join(upd.local_flags)}."
+        for upd in updates
+        if upd.local_flags
+    ]
+
+
+def report_footer(
+    updates: list[UpdateInfo], include_minor: bool = True, include_flags: bool = True
+) -> str:
+    """Return the sections computed locally: minor list, flags, restarts, unread notes."""
     lines: list[str] = []
     minor = [u.name for u in updates if not u.significant]
     if include_minor and minor:
         lines += ["### 🟢 Sans risque notable", ", ".join(sorted(minor, key=str.lower)), ""]
+    flags = flag_lines(updates) if include_flags else []
+    if flags:
+        lines += ["### 🔎 Relevé automatiquement dans les notes", *flags, ""]
 
     restarts = restart_summary(updates)
     lines.append("### Redémarrages à prévoir")
@@ -432,7 +522,214 @@ def fallback_body(updates: list[UpdateInfo]) -> str:
         lines.append(f"- **{upd.name} ({upd.version_change})** : {'; '.join(upd.reasons)}.")
         for item, refs in list(upd.usages.items())[:5]:
             lines.append(f"  Utilisé dans {item} ({', '.join(refs[:3])}).")
+    lines += ["", "### Ordre conseillé"]
+    lines += [f"{i}. {step}" for i, step in enumerate(recommended_order(updates), 1)]
     return "\n".join(lines)
+
+
+def _names(updates: list[UpdateInfo]) -> str:
+    return ", ".join(u.name for u in updates)
+
+
+def recommended_order(updates: list[UpdateInfo]) -> list[str]:
+    """Return the update order computed locally, as French steps.
+
+    Backup first (with the Z-Wave NVM and the Zigbee coordinator when they are
+    touched), the HA system, protocol add-ons before the controller firmware
+    they flash, the other add-ons, the Marketplace integrations followed by a
+    single HA restart, the cards, and hosts outside HA last.
+    """
+    by_kind: dict[str, list[UpdateInfo]] = {}
+    for upd in updates:
+        by_kind.setdefault(upd.kind, []).append(upd)
+    protocol = [u for u in by_kind.get(KIND_ADDON, []) if is_protocol(u)]
+    addons = [u for u in by_kind.get(KIND_ADDON, []) if not is_protocol(u)]
+    touched = " ".join(u.name.lower() for u in protocol + by_kind.get(KIND_FIRMWARE, []))
+
+    backup = "Sauvegarde complète de Home Assistant"
+    extra = []
+    if "z-wave" in touched or "zwave" in touched or "800 series" in touched:
+        extra.append("sauvegarde NVM du contrôleur Z-Wave (Z-Wave JS UI)")
+    if "zigbee" in touched:
+        extra.append("sauvegarde du coordinateur Zigbee")
+    steps = [backup + (" + " + " + ".join(extra) if extra else "")]
+    system = [
+        u
+        for kind in (KIND_SUPERVISOR, KIND_CORE, KIND_OS)
+        for u in by_kind.get(kind, [])
+    ]
+    if system:
+        steps.append(f"Système Home Assistant, un par un : {_names(system)}")
+    if protocol:
+        steps.append(
+            f"Add-ons de protocole, un par un, en vérifiant les appareils après chacun : {_names(protocol)}"
+        )
+    if by_kind.get(KIND_FIRMWARE):
+        steps.append(
+            "Firmwares, après l'add-on de protocole qui les flashe : "
+            + _names(by_kind[KIND_FIRMWARE])
+        )
+    if addons:
+        steps.append(f"Autres add-ons : {_names(addons)}")
+    if by_kind.get(KIND_HACS_INTEGRATION):
+        steps.append(
+            "Intégrations HACS, puis un seul redémarrage de Home Assistant : "
+            + _names(by_kind[KIND_HACS_INTEGRATION])
+        )
+    if by_kind.get(KIND_HACS_OTHER):
+        steps.append(
+            "Cartes et thèmes, puis rafraîchir le navigateur (Ctrl+Maj+R) : "
+            + _names(by_kind[KIND_HACS_OTHER])
+        )
+    if by_kind.get(KIND_OTHER):
+        steps.append(
+            "En dernier, hors Home Assistant (NAS, hyperviseur…), avec le redémarrage de l'hôte "
+            "si demandé : " + _names(by_kind[KIND_OTHER])
+        )
+    return steps
+
+
+def install_text(update: UpdateInfo) -> str | None:
+    """Return how a Marketplace item is installed, for the prompt."""
+    if update.kind == KIND_HACS_OTHER:
+        return (
+            "installé via HACS comme carte ou ressource frontend seulement : aucune "
+            "intégration Python de ce projet n'est installée, donc les parties des notes "
+            "qui concernent l'intégration ne s'appliquent pas"
+        )
+    if update.kind == KIND_HACS_INTEGRATION:
+        return f"intégration installée via HACS (domaine {update.integration_domain})"
+    return None
+
+
+def merge_releases(
+    releases: list[dict[str, Any]], installed: str | None, latest: str | None
+) -> str | None:
+    """Join the GitHub releases newer than installed, up to latest, newest first.
+
+    `releases` are items of the GitHub API (tag_name, name, body, draft,
+    prerelease). Returns None when fewer than two releases are in range, as
+    Home Assistant already gives the notes of the latest one.
+    """
+    old, new = parse_version(installed), parse_version(latest)
+    if not old or not new:
+        return None
+    kept: list[tuple[tuple[int, ...], str]] = []
+    for release in releases:
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        tag = release.get("tag_name") or release.get("name") or ""
+        version = parse_version(tag)
+        if not version or not old < version <= new:
+            continue
+        body = (release.get("body") or "").strip()
+        kept.append((version, f"## {tag}\n\n{body or '(pas de notes)'}"))
+    if len(kept) < 2:
+        return None
+    kept.sort(key=lambda item: item[0], reverse=True)
+    return "\n\n".join(text for _, text in kept)
+
+
+_SECTION_RE = re.compile(r"^###\s", re.MULTILINE)
+
+
+def _level_of(heading: str) -> str | None:
+    for mark, level in (("🔴", "red"), ("🟡", "yellow"), ("🟢", "green"), ("⚠️", "warn")):
+        if mark in heading:
+            return level
+    if "ordre" in heading.lower():
+        return "order"
+    return None
+
+
+def _split_items(lines: list[str]) -> list[list[str]]:
+    """Group a section's lines into items: a bullet and its indented lines."""
+    items: list[list[str]] = []
+    for line in lines:
+        if line.startswith(("- ", "* ")) or not items:
+            items.append([line])
+        else:
+            items[-1].append(line)
+    return items
+
+
+def _mentioned(update: UpdateInfo, text: str) -> bool:
+    lowered = text.lower()
+    if update.name.lower() in lowered:
+        return True
+    versions = [v for v in (update.installed_version, update.latest_version) if v]
+    return len(versions) == 2 and all(v.lower() in lowered for v in versions)
+
+
+def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
+    """Check the AI's classification and fix it locally.
+
+    * An update with floor_reasons found in 🟢 is moved to 🟡, with the reason.
+      If its 🟢 line names other updates too, the line stays and a 🟡 line is
+      added for it.
+    * Updates the AI did not mention at all are listed at the end.
+    """
+    parts = _SECTION_RE.split(body)
+    intro, sections = parts[0], ["### " + part for part in parts[1:]]
+    floored = [u for u in updates if u.floor_reasons]
+    moved: list[str] = []
+    new_sections: list[str] = []
+    for section in sections:
+        heading, _, rest = section.partition("\n")
+        if _level_of(heading) != "green":
+            new_sections.append(section)
+            continue
+        kept_items: list[list[str]] = []
+        for item in _split_items(rest.split("\n")):
+            text = "\n".join(item)
+            named = [u for u in updates if _mentioned(u, text)]
+            low = [u for u in named if u in floored]
+            if not low:
+                kept_items.append(item)
+                continue
+            if len(named) == 1:
+                upd = low[0]
+                first = item[0].rstrip()
+                moved.append(
+                    "\n".join(
+                        [f"{first} _(reclassé 🟡 par le contrôle local : "
+                         f"{'; '.join(upd.floor_reasons)})_", *item[1:]]
+                    ).rstrip()
+                )
+            else:
+                kept_items.append(item)
+                moved += [
+                    f"- **{u.name} ({u.version_change})** — _reclassé 🟡 par le contrôle local "
+                    f"(voir aussi 🟢) : {'; '.join(u.floor_reasons)}_"
+                    for u in low
+                ]
+        new_sections.append(
+            heading + "\n" + "\n".join(line for item in kept_items for line in item)
+        )
+
+    if moved:
+        index = next(
+            (i for i, sec in enumerate(new_sections) if _level_of(sec.partition("\n")[0]) == "yellow"),
+            None,
+        )
+        if index is None:
+            index = next(
+                (i for i, sec in enumerate(new_sections)
+                 if _level_of(sec.partition("\n")[0]) in ("green", "order")),
+                len(new_sections),
+            )
+            new_sections.insert(index, "### 🟡 À surveiller\n")
+        new_sections[index] = new_sections[index].rstrip("\n") + "\n" + "\n".join(moved) + "\n"
+
+    result = intro + "\n".join(sec.rstrip("\n") + "\n" for sec in new_sections)
+    missing = [u for u in updates if not _mentioned(u, result)]
+    if missing:
+        result = result.rstrip() + "\n\n### ❔ Non traités par l'IA\n" + "\n".join(
+            f"- **{u.name} ({u.version_change})** : "
+            f"{'; '.join(u.reasons) if u.reasons else 'aucun signal local'}."
+            for u in missing
+        )
+    return result.strip()
 
 
 PROMPT_INTRO = """Tu es un expert Home Assistant. Rédige, en français et en Markdown, l'audit \
@@ -449,6 +746,17 @@ CAUTION, projet archivé ou plus maintenu) : explique la conséquence et ce qu'i
 - Signale les intégrations et cartes installées mais utilisées nulle part (« Utilisation »), \
 en proposant de les désinstaller.
 - Cite les dashboards, automatisations et scripts réellement touchés quand ils sont listés.
+- Compare toute exigence de version (Supervisor, Core, OS, DSM…) aux versions installées \
+données dans « Installation ». Une exigence déjà remplie n'est PAS une action : écris \
+« déjà rempli » ou n'en parle pas. Ne demande jamais de mettre à jour ce qui l'est déjà.
+- Respecte le « Niveau minimum » indiqué pour une MAJ : ne la classe jamais en 🟢.
+- Pour une intégration, regarde la liste de ses entités avant de juger un impact : \
+un changement qui ne touche pas ces entités ne concerne pas l'utilisateur (dis-le).
+- Quand les notes couvrent plusieurs versions, résume toutes les versions, pas seulement \
+la dernière.
+- Signale toujours : correctifs de sécurité (avec le nombre de CVE), réglages à vérifier \
+avant de démarrer, redémarrage d'hôte ou d'appareil, coupure d'appareils pendant la MAJ.
+- Une seule MAJ par ligne, avec son nom exact tel qu'écrit ci-dessous.
 - Phrases courtes et concrètes. Pas d'introduction ni de conclusion.
 
 Produis exactement ces sections, dans cet ordre (omets une section vide) :
@@ -461,7 +769,8 @@ Produis exactement ces sections, dans cet ordre (omets une section vide) :
 ### 🟢 Sans risque notable
 (une ligne par MAJ : ce qu'elle apporte)
 ### Ordre conseillé
-(liste numérotée qui commence par une sauvegarde complète)
+(reprends l'« Ordre de base » fourni : tu peux détailler chaque étape et citer les \
+précautions, mais pas changer l'ordre)
 
 Format d'un point 🔴 ou 🟡 :
 - **Nom (version installée → nouvelle)** — Apporte : … Impact : … Action : …
@@ -472,9 +781,32 @@ Ne fais pas de section sur les redémarrages : elle est ajoutée automatiquement
 """
 
 
-def build_prompt(updates: list[UpdateInfo], max_chars: int = MAX_PROMPT_CHARS) -> str:
+SYSTEM_LABELS_FR = {
+    "core": "Home Assistant Core",
+    "supervisor": "Supervisor",
+    "os": "Home Assistant OS",
+}
+
+
+def system_text(system: dict[str, str] | None) -> str:
+    """Return the installed versions of the HA system, in French."""
+    known = [f"{SYSTEM_LABELS_FR.get(key, key)} {value}" for key, value in (system or {}).items() if value]
+    return ", ".join(known) if known else "versions non disponibles"
+
+
+def build_prompt(
+    updates: list[UpdateInfo],
+    max_chars: int = MAX_PROMPT_CHARS,
+    system: dict[str, str] | None = None,
+) -> str:
     """Build the instructions sent to the AI Task entity, for every update."""
-    parts = [PROMPT_INTRO, f"\n{len(updates)} MAJ à analyser :\n"]
+    order = "\n".join(f"{i}. {step}" for i, step in enumerate(recommended_order(updates), 1))
+    parts = [
+        PROMPT_INTRO,
+        f"\nInstallation (versions installées) : {system_text(system)}.",
+        f"\nOrdre de base :\n{order}",
+        f"\n{len(updates)} MAJ à analyser :\n",
+    ]
     per_update = max(
         800, min(MAX_NOTES_CHARS, (max_chars - len(PROMPT_INTRO)) // max(len(updates), 1) - 400)
     )
@@ -487,6 +819,15 @@ def build_prompt(updates: list[UpdateInfo], max_chars: int = MAX_PROMPT_CHARS) -
             f"Signaux détectés : {'; '.join(upd.reasons) or 'aucun'}",
             f"Utilisation : {usage_text(upd)}",
         ]
+        if upd.floor_reasons:
+            block.append(f"Niveau minimum : 🟡 ({'; '.join(upd.floor_reasons)})")
+        if text := install_text(upd):
+            block.append(f"Installation : {text}")
+        if upd.entity_count:
+            more = f" (+{upd.entity_count - len(upd.entities)} autres)" if upd.entity_count > len(upd.entities) else ""
+            block.append(f"Entités ({upd.entity_count}) : {', '.join(upd.entities)}{more}")
+        if upd.local_flags:
+            block.append("Relevé localement : " + " ; ".join(upd.local_flags))
         if upd.alerts:
             block.append("Avertissements : " + " | ".join(upd.alerts))
         if upd.release_url:

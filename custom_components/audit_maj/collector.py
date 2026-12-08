@@ -14,9 +14,10 @@ import re
 from typing import Any
 
 from homeassistant.components.update import UpdateDeviceClass, UpdateEntityFeature
-from homeassistant.const import STATE_ON
+from homeassistant.const import STATE_ON, __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.loader import async_get_custom_components
 
 from .analysis import (
@@ -30,6 +31,8 @@ from .analysis import (
     KIND_SUPERVISOR,
     UpdateInfo,
     find_entity_refs,
+    merge_releases,
+    parse_version,
 )
 from .const import RELEASE_NOTES_TIMEOUT
 
@@ -38,6 +41,8 @@ _LOGGER = logging.getLogger(__name__)
 HACS_PLATFORMS = {"hacs", "marketplace"}
 MAX_ENTITIES_PER_INTEGRATION = 150
 MAX_USAGES_PER_UPDATE = 15
+MAX_ENTITIES_IN_PROMPT = 30
+GITHUB_RELEASES_URL = "https://api.github.com/repos/{repo}/releases?per_page=50"
 _GITHUB_REPO_RE = re.compile(r"github\.com/([^/\s]+)/([^/\s#?]+)", re.IGNORECASE)
 
 
@@ -160,6 +165,70 @@ async def async_fetch_release_notes(hass: HomeAssistant, updates: list[UpdateInf
     await asyncio.gather(*(_limited(u) for u in updates))
 
 
+def async_system_versions(hass: HomeAssistant) -> dict[str, str]:
+    """Return the installed versions of Core, Supervisor and OS."""
+    versions = {"core": HA_VERSION}
+    try:
+        from homeassistant.components.hassio import (  # noqa: PLC0415
+            get_os_info,
+            get_supervisor_info,
+        )
+
+        versions["supervisor"] = (get_supervisor_info(hass) or {}).get("version") or ""
+        versions["os"] = (get_os_info(hass) or {}).get("version") or ""
+    except Exception:  # noqa: BLE001 - no Supervisor, or not loaded yet
+        _LOGGER.debug("No Supervisor information", exc_info=True)
+    return {key: value for key, value in versions.items() if value}
+
+
+def _skips_versions(installed: str | None, latest: str | None) -> bool:
+    """Return True when at least one release probably sits between the two."""
+    old, new = parse_version(installed), parse_version(latest)
+    if not old or not new or len(old) != len(new):
+        return False
+    if old[:-1] != new[:-1]:
+        return True
+    return new[-1] - old[-1] > 1
+
+
+async def async_fetch_intermediate_releases(
+    hass: HomeAssistant, updates: list[UpdateInfo]
+) -> None:
+    """Replace the notes with every GitHub release since the installed version.
+
+    Home Assistant only gives the notes of the latest release. For GitHub
+    projects that skip versions, read the releases list (public API, no
+    token) and keep the ones newer than the installed version.
+    """
+    session = async_get_clientsession(hass)
+    semaphore = asyncio.Semaphore(4)
+
+    async def _one(update: UpdateInfo) -> None:
+        repo = _repo_key(update.release_url)
+        if not repo or not _skips_versions(update.installed_version, update.latest_version):
+            return
+        try:
+            async with semaphore, asyncio.timeout(RELEASE_NOTES_TIMEOUT):
+                response = await session.get(
+                    GITHUB_RELEASES_URL.format(repo=repo),
+                    headers={"Accept": "application/vnd.github+json"},
+                )
+                if response.status != 200:
+                    _LOGGER.debug("GitHub %s for %s", response.status, repo)
+                    return
+                releases = await response.json()
+        except Exception:  # noqa: BLE001 - GitHub limits must not stop the audit
+            _LOGGER.debug("No GitHub releases for %s", repo, exc_info=True)
+            return
+        if not isinstance(releases, list):
+            return
+        merged = merge_releases(releases, update.installed_version, update.latest_version)
+        if merged:
+            update.release_notes = merged
+
+    await asyncio.gather(*(_one(u) for u in updates))
+
+
 async def _dashboard_texts(hass: HomeAssistant) -> list[tuple[str, str]]:
     """Return (dashboard name, config as JSON text) for each dashboard."""
     lovelace = hass.data.get("lovelace")
@@ -234,6 +303,8 @@ async def async_find_usages(
             ]
             if update.kind == KIND_HACS_INTEGRATION and not entries:
                 update.usage_status = "not_configured"
+            update.entity_count = len(entries)
+            update.entities = sorted(entries)[:MAX_ENTITIES_IN_PROMPT]
             targets.update(entries[:MAX_ENTITIES_PER_INTEGRATION])
         if update.entity_id in wanted:
             for ref in find_entity_refs(update.release_notes, known_domains):

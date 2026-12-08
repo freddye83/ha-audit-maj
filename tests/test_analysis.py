@@ -184,3 +184,110 @@ def test_feature_no_longer_maintained_is_not_an_archived_project():
     notes = "VS360HD support video streaming only in Live View. Other applications remain accessible but are no longer maintained."
     upd = analysis.presort(_upd(kind=analysis.KIND_OTHER, release_notes=notes))
     assert "projet archivé ou plus maintenu" not in upd.reasons
+
+
+def test_floor_reasons_and_local_flags():
+    proto = analysis.presort(_upd(title="Z-Wave JS", kind=analysis.KIND_ADDON))
+    assert analysis.REASON_PROTOCOL in proto.floor_reasons
+    contacts = analysis.presort(
+        _upd(title="Synology Contacts", kind=analysis.KIND_OTHER,
+             release_notes="Fixed security vulnerabilities (CVE-2026-87754, CVE-2026-114225).")
+    )
+    assert analysis.REASON_SECURITY in contacts.floor_reasons
+    assert contacts.local_flags == ["corrige 2 faille(s) de sécurité (CVE)"]
+    flasher = analysis.presort(
+        _upd(title="ZigStar Flasher", kind=analysis.KIND_ADDON,
+             release_notes="## 0.7.0\n**Settings changed: check them before you start the add-on.**")
+    )
+    assert analysis.REASON_SETTINGS in flasher.floor_reasons
+    proxmox = analysis.presort(
+        _upd(title="Proxmox", kind=analysis.KIND_OTHER, release_notes="New kernel 7.0.14-32")
+    )
+    assert analysis.REASON_REBOOT in proxmox.floor_reasons
+    plain = analysis.presort(_upd(release_notes="### Fixed\n- typo"))
+    assert plain.floor_reasons == [] and plain.local_flags == []
+
+
+def test_recommended_order():
+    ups = [
+        _upd(title="Proxmox", kind=analysis.KIND_OTHER),
+        _upd(title="800 Series Firmware", kind=analysis.KIND_FIRMWARE),
+        _upd(title="Z-Wave JS", kind=analysis.KIND_ADDON),
+        _upd(title="Daikin", kind=analysis.KIND_HACS_INTEGRATION, integration_domain="daikin"),
+        _upd(title="apexcharts-card", kind=analysis.KIND_HACS_OTHER),
+    ]
+    steps = analysis.recommended_order(ups)
+    assert "NVM" in steps[0]
+    text = "\n".join(steps)
+    assert text.index("Z-Wave JS") < text.index("800 Series") < text.index("Daikin")
+    assert text.index("apexcharts") < text.index("Proxmox")
+    assert "un seul redémarrage" in text
+
+
+def test_merge_releases():
+    releases = [
+        {"tag_name": "v6.2.2", "body": "fix c"},
+        {"tag_name": "v6.2.1", "body": "stricter set_schedule_data"},
+        {"tag_name": "v6.2.0", "body": "energy statistics"},
+        {"tag_name": "v6.3.0-beta", "body": "beta", "prerelease": True},
+        {"tag_name": "v6.0.0", "body": "old"},
+    ]
+    merged = analysis.merge_releases(releases, "v6.1.0", "v6.2.2")
+    assert merged.index("v6.2.2") < merged.index("v6.2.1") < merged.index("v6.2.0")
+    assert "old" not in merged and "beta" not in merged
+    assert analysis.merge_releases(releases[:1], "v6.2.1", "v6.2.2") is None
+
+
+def test_build_prompt_system_floor_and_entities():
+    daikin = analysis.presort(
+        _upd(title="Daikin", kind=analysis.KIND_HACS_INTEGRATION, integration_domain="daikin",
+             installed_version="v5.0.0", latest_version="v6.2.2",
+             entities=["climate.salon_room_temperature"], entity_count=8)
+    )
+    card = analysis.presort(_upd(title="Device Health", kind=analysis.KIND_HACS_OTHER))
+    prompt = analysis.build_prompt(
+        [daikin, card], system={"core": "2026.12.0", "supervisor": "2026.12.0", "os": "17.0"}
+    )
+    assert "Supervisor 2026.12.0" in prompt
+    assert "Niveau minimum : 🟡 (version majeure)" in prompt
+    assert "climate.salon_room_temperature (+7 autres)" in prompt
+    assert "carte ou ressource frontend seulement" in prompt
+    assert "Ordre de base" in prompt
+
+
+def test_enforce_levels_moves_and_lists_missing():
+    zwave = analysis.presort(_upd(title="Z-Wave JS", kind=analysis.KIND_ADDON,
+                                  installed_version="1.11.0", latest_version="1.12.0"))
+    syno = analysis.presort(_upd(title="Synology Contacts", kind=analysis.KIND_OTHER,
+                                 release_notes="CVE-2026-1234 fixed"))
+    drive = analysis.presort(_upd(title="Synology Drive", kind=analysis.KIND_OTHER))
+    card = analysis.presort(_upd(title="Mushroom", kind=analysis.KIND_HACS_OTHER))
+    hidden = analysis.presort(_upd(title="Oublié", kind=analysis.KIND_HACS_OTHER,
+                                   installed_version="3.3.3", latest_version="3.3.4"))
+    body = (
+        "### 🔴 Prudence\n- **Autre** — rien\n\n"
+        "### 🟢 Sans risque notable\n"
+        "- **Z-Wave JS (1.11.0 → 1.12.0)** : améliore le flash.\n"
+        "- **Synology Drive et Synology Contacts** : correctifs.\n"
+        "- **Mushroom** : corrections.\n\n"
+        "### Ordre conseillé\n1. Sauvegarde"
+    )
+    out = analysis.enforce_levels(body, [zwave, syno, drive, card, hidden])
+    yellow = out.index("### 🟡")
+    green = out.index("### 🟢")
+    assert analysis.REASON_PROTOCOL in out[yellow:green]
+    assert "Z-Wave JS" not in out[green:out.index("### Ordre")]
+    assert "Synology Drive et Synology Contacts" in out[green:]
+    assert "**Synology Contacts" in out[yellow:green]
+    assert "Mushroom" in out[green:]
+    assert out.index("### 🔴") < yellow < green
+    assert "### ❔ Non traités par l'IA\n- **Oublié" in out
+
+
+def test_footer_flags():
+    syno = analysis.presort(_upd(title="Synology Contacts", kind=analysis.KIND_OTHER,
+                                 release_notes="CVE-2026-1 CVE-2026-2"))
+    syno.release_notes = "x"
+    footer = analysis.report_footer([syno], include_minor=False)
+    assert "### 🔎 Relevé automatiquement" in footer
+    assert "corrige 0" not in footer

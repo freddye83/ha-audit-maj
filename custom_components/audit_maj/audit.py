@@ -16,13 +16,20 @@ from .analysis import (
     UpdateInfo,
     assemble_report,
     build_prompt,
+    enforce_levels,
     fallback_body,
     notes_since,
     presort,
     report_footer,
     report_header,
 )
-from .collector import async_collect_updates, async_fetch_release_notes, async_find_usages
+from .collector import (
+    async_collect_updates,
+    async_fetch_intermediate_releases,
+    async_fetch_release_notes,
+    async_find_usages,
+    async_system_versions,
+)
 from .const import AI_ATTEMPTS, AI_RETRY_DELAYS, DEPTH_DETAILED
 
 _LOGGER = logging.getLogger(__name__)
@@ -117,6 +124,8 @@ async def async_run_audit(
         for update in updates:
             # Apps often return their whole changelog: keep the new versions only.
             update.release_notes = notes_since(update.release_notes, update.installed_version)
+        # HA only gives the latest release's notes: read the skipped ones too.
+        await async_fetch_intermediate_releases(hass, updates)
     for update in updates:
         presort(update)
     if depth == DEPTH_DETAILED:
@@ -137,10 +146,12 @@ async def async_run_audit(
         body = fallback_body(updates)
         ai_used = False
     else:
-        prompt = build_prompt(updates)
+        prompt = build_prompt(updates, system=async_system_versions(hass))
         try:
             body = await _ask_ai(hass, ai_entity, prompt)
             ai_used = True
+            # Never trust the AI's 🟢 for updates with a local warning sign.
+            body = enforce_levels(body, updates)
         except HomeAssistantError as err:
             ai_error = str(err)
             body = fallback_body(updates)
