@@ -399,7 +399,7 @@ def test_migration_goes_to_attention_section_with_excerpt():
     renamer = analysis.presort(_upd(title="Entity Renamer", kind=analysis.KIND_HACS_OTHER,
                                     installed_version="v4.6.1", latest_version="v4.6.2",
                                     release_notes=RENAMER_NOTES))
-    assert "withdrawn from the HACS catalogue" in renamer.migration_excerpt
+    assert "follow the migration guide" in renamer.migration_excerpt
     assert "full Home Assistant backup" in renamer.migration_excerpt
     body = "### ⚠️ À savoir\n- **JellyHA** : inutilisé.\n\n### 🟡 À surveiller\n- **Entity Renamer (v4.6.1 → v4.6.2)** : fusion."
     out = analysis.enforce_levels(body, [renamer])
@@ -408,7 +408,7 @@ def test_migration_goes_to_attention_section_with_excerpt():
     # The excerpt is added even when the AI already named the project in ⚠️.
     body3 = "### ⚠️ À savoir\n- **Entity Renamer** : fusion fluide, sans perte.\n"
     out3 = analysis.enforce_levels(body3, [renamer])
-    assert "Extrait des notes" in out3 and "withdrawn from the HACS catalogue" in out3
+    assert "Extrait des notes" in out3 and "full Home Assistant backup" in out3
     assert analysis.enforce_levels(out3, [renamer]).count("Extrait des notes") == 1
     # No attention section from the AI: one is created first.
     out2 = analysis.enforce_levels("### 🟢 Sans risque notable\n- **Entity Renamer** : ok", [renamer])
@@ -460,3 +460,30 @@ def test_core_base_domains_ignored_and_listed_locally():
 def test_prompt_asks_for_tu_and_real_actions():
     assert "Tutoie l'utilisateur" in analysis.PROMPT_INTRO
     assert "N'écris « Action : … » que s'il y a vraiment quelque chose à faire" in analysis.PROMPT_INTRO
+
+
+def test_core_link_definitions_and_bot_authors_ignored():
+    notes = (
+        "- Update go2rtc to v1.10.0 (@renovatebot - [#195428]) ([go2rtc docs]) (dependency)\n"
+        "- Fix light step ([@b] - [#2]) ([light docs])\n"
+        "[go2rtc docs]: https://www.home-assistant.io/integrations/go2rtc/\n"
+        "[light docs]: https://www.home-assistant.io/integrations/light/\n"
+    )
+    lines, total = analysis.core_changes_for(notes, {"go2rtc", "light"})
+    assert total == 2
+    assert lines == ["go2rtc : Update go2rtc to v1.10.0 (dépendance)", "light : Fix light step"]
+
+
+def test_migration_excerpt_short_and_actions_first():
+    excerpt = analysis.migration_excerpt(RENAMER_NOTES)
+    assert len(excerpt) <= 300
+    assert excerpt.startswith("Direct administrators to make a full Home Assistant backup")
+
+
+def test_prompt_lists_every_update_and_version_type():
+    a = _upd(title="Synology Drive Server", kind=analysis.KIND_OTHER)
+    b = _upd(title="Daikin", installed_version="v6.0.0", latest_version="v6.2.2")
+    prompt = analysis.build_prompt([a, b])
+    assert "CHACUNE de ces 2 MAJ" in prompt and "Synology Drive Server, Daikin" in prompt
+    assert "Type de version : mineure" in prompt
+    assert "jamais « a été appliqué »" in analysis.PROMPT_INTRO

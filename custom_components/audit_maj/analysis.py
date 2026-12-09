@@ -186,7 +186,9 @@ REQUIREMENT_TARGETS = {
 
 # Home Assistant Core release lines tag the integrations they touch: "([zha docs])".
 _DOCS_TAG_RE = re.compile(r"\[([a-z0-9_]+) docs\]")
-_AUTHOR_PR_RE = re.compile(r"\(\[@[^\]]+\][^)]*\)")
+_AUTHOR_PR_RE = re.compile(r"\(\[?@[^)]*\)")
+# Markdown link definitions at the end of the notes: "[zha docs]: https://…".
+_LINK_DEF_RE = re.compile(r"^\s*\[[^\]]+\]:\s*\S")
 MAX_CORE_CHANGES = 60
 # Integrations every Home Assistant loads: their Core changes concern nobody in particular.
 CORE_BASE_DOMAINS = frozenset({
@@ -483,15 +485,28 @@ def _note_items(notes: str) -> list[str]:
     return [re.sub(r"\s+", " ", item).strip() for item in items if item.strip()]
 
 
-def migration_excerpt(notes: str, limit: int = 700) -> str | None:
-    """Return the passages of the notes that announce a migration or a merge."""
-    kept: list[str] = []
-    for item in _note_items(notes):
-        if _has_any(item, MIGRATION_KEYWORDS):
-            kept.append(item)
+# Words that say what to do or when: these passages come first in an excerpt.
+ACTION_WORDS = (
+    "backup", "before updating", "before you", "follow the", "must", "you need",
+    "deadline", "sauvegarde", "avant de", "il faut",
+)
+
+
+def migration_excerpt(notes: str, limit: int = 300) -> str | None:
+    """Return the passages of the notes that announce a migration or a merge.
+
+    Passages that say what to do or when come first; the excerpt is kept short.
+    """
+    kept = [item for item in _note_items(notes) if _has_any(item, MIGRATION_KEYWORDS)]
     if not kept:
         return None
-    text = " … ".join(kept)
+    kept.sort(key=lambda item: not _has_any(item, ACTION_WORDS))
+    # Whole passages only, while they fit; the first one is cut if it is too long.
+    text = kept[0]
+    for item in kept[1:]:
+        if len(text) + 3 + len(item) > limit:
+            break
+        text += " … " + item
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
@@ -571,6 +586,8 @@ def core_changes_for(notes: str | None, domains: set[str]) -> tuple[list[str], i
     relevant: list[str] = []
     total = 0
     for line in notes.replace("\r\n", "\n").split("\n"):
+        if _LINK_DEF_RE.match(line):
+            continue
         tags = _DOCS_TAG_RE.findall(line)
         if not tags:
             continue
@@ -580,6 +597,7 @@ def core_changes_for(notes: str | None, domains: set[str]) -> tuple[list[str], i
             continue
         text = _AUTHOR_PR_RE.sub("", line)
         text = re.sub(r"\(\[[a-z0-9_]+ docs\]\)", "", text)
+        text = text.replace("(dependency)", "(dépendance)")
         text = re.sub(r"\s+", " ", text.strip().lstrip("-*").strip())
         relevant.append(f"{', '.join(dict.fromkeys(touched))} : {text}")
     return relevant[:MAX_CORE_CHANGES], total
@@ -1046,6 +1064,9 @@ retirées des notes : n'en parle pas.
 intégrations » (intégration, ce qui change, impact), en sous-puces, même si la MAJ est en 🟢 ; \
 résume le reste en une phrase.
 - Une seule MAJ par ligne, avec son nom exact tel qu'écrit ci-dessous.
+- N'écris jamais qu'une MAJ est « majeure », « transparente », « sans impact » ou \
+« obligatoire » si les notes ne le disent pas ; le « Type de version » donné ci-dessous fait foi. \
+Ces MAJ ne sont PAS encore installées : écris « corrige », « apporte », jamais « a été appliqué ».
 - Tutoie l'utilisateur (« tu », « ton installation »), jamais « vous ».
 - N'écris « Action : … » que s'il y a vraiment quelque chose à faire ; sinon, omets-le. \
 Une précaution générale ou un simple constat n'est pas une action.
@@ -1074,6 +1095,13 @@ Ne fais pas de section sur les redémarrages : elle est ajoutée automatiquement
 """
 
 
+BUMP_LABELS_FR = {
+    "major": "majeure",
+    "minor": "mineure",
+    "patch": "correctif",
+    "unknown": "inconnu",
+}
+
 SYSTEM_LABELS_FR = {
     "core": "Home Assistant Core",
     "supervisor": "Supervisor",
@@ -1098,6 +1126,8 @@ def build_prompt(
         PROMPT_INTRO,
         f"\nInstallation (versions installées) : {system_text(system)}.",
         f"\nOrdre de base :\n{order}",
+        f"\nTu dois écrire une ligne pour CHACUNE de ces {len(updates)} MAJ, sans en sauter "
+        f"aucune (hors Home Assistant compris) : {_names(updates)}.",
         f"\n{len(updates)} MAJ à analyser :\n",
     ]
     per_update = max(
@@ -1109,6 +1139,7 @@ def build_prompt(
         block = [
             f"\n---\n## {upd.name} ({upd.version_change})",
             f"Type : {KIND_LABELS_FR.get(upd.kind, upd.kind)}",
+            f"Type de version : {BUMP_LABELS_FR[version_bump(upd.installed_version, upd.latest_version)]}",
             f"Signaux détectés : {'; '.join(upd.reasons) or 'aucun'}",
             f"Utilisation : {usage_text(upd)}",
         ]
