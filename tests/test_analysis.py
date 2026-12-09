@@ -487,3 +487,80 @@ def test_prompt_lists_every_update_and_version_type():
     assert "CHACUNE de ces 2 MAJ" in prompt and "Synology Drive Server, Daikin" in prompt
     assert "Type de version : mineure" in prompt
     assert "jamais « a été appliqué »" in analysis.PROMPT_INTRO
+
+
+def test_default_negations_are_not_default_on():
+    assert not analysis.default_enabled("Mode absence automatique. Désactivé par défaut.")
+    assert not analysis.default_enabled("It is off by default. Not enabled by default either.")
+    assert analysis.default_enabled("La rotation est activée par défaut.")
+    assert analysis.default_enabled("Firmware tracking is now enabled by default.")
+    agenda = analysis.presort(_upd(title="Agenda", release_notes="- **Absence** : désactivé par défaut."))
+    assert analysis.REASON_DEFAULT not in agenda.reasons
+
+
+def test_migration_excerpt_skips_headings_and_cuts_at_sentence():
+    notes = (
+        "### The migration notices in the card (card-only and double-load)\n\n"
+        "- The migration notice for administrators: with the integration installed, it names that copy "
+        "and points to the repair in Settings → Repairs. Without the integration, a separate notice says "
+        "that HACS installed only the card, that the card keeps working, and links to the README migration "
+        "steps. Each notice is in English or Polish, has a × in its corner and is closed separately.\n"
+    )
+    excerpt = analysis.migration_excerpt(notes)
+    assert not excerpt.startswith("The migration notices in the card")
+    assert len(excerpt) <= 300
+    assert excerpt.endswith(". …")
+
+
+def test_unused_items_dropped_from_levels():
+    arp = _upd(title="ARP-Scan Device Tracker", usage_status="unused",
+               installed_version="2.3.0", latest_version="2.3.1")
+    piper = _upd(title="Piper", installed_version="2.5.4", latest_version="2.5.5")
+    body = (
+        "### ⚠️ À savoir\n- **ARP-Scan Device Tracker** : inutilisé, à désinstaller.\n"
+        "### 🟢 Sans risque notable\n- **ARP-Scan Device Tracker (2.3.0 → 2.3.1)** : optimisation.\n"
+        "- **Piper (2.5.4 → 2.5.5)** : voix.\n"
+    )
+    out = analysis.enforce_levels(body, [arp, piper])
+    green = out[out.index("### 🟢"):]
+    assert "ARP-Scan" not in green and "Piper" in green
+    assert "ARP-Scan" in out[: out.index("### 🟢")]
+    assert "ne les classe pas en 🔴, 🟡 ou 🟢" in analysis.PROMPT_INTRO
+
+
+def test_translations_requested_and_applied():
+    renamer = analysis.presort(_upd(title="Entity Renamer", kind=analysis.KIND_HACS_OTHER,
+                                    installed_version="v4.6.1", latest_version="v4.6.2",
+                                    release_notes=RENAMER_NOTES))
+    core = _upd(title="Home Assistant Core", kind=analysis.KIND_CORE,
+                installed_version="2026.12.0", latest_version="2026.12.1")
+    core.relevant_changes = ["light : Fix light step", "mqtt : Fix MQTT subscriptions"]
+    core.relevant_total = 5
+    updates = [renamer, core]
+    prompt = analysis.build_prompt(updates)
+    assert "### Traductions" in prompt
+    assert "[M0] Direct administrators" in prompt and "[C1000] Fix light step" in prompt
+    body = (
+        "### ⚠️ À savoir\n- **Entity Renamer** : fusion annoncée.\n"
+        "### Ordre conseillé\n1. Sauvegarde\n"
+        "### Traductions\n[M0] Les administrateurs doivent faire une sauvegarde complète.\n"
+        "[C1000] Corrige le pas des lumières\n"
+    )
+    body = analysis.extract_translations(body, updates)
+    assert "Traductions" not in body and "[M0]" not in body
+    out = analysis.enforce_levels(body, updates)
+    assert "Extrait des notes (traduit) : « Les administrateurs doivent faire une sauvegarde complète. »" in out
+    footer = analysis.report_footer(updates)
+    assert "- light : Corrige le pas des lumières" in footer
+    # A line the AI did not translate stays in English.
+    assert "- mqtt : Fix MQTT subscriptions" in footer
+    assert "traduit des notes" in footer
+
+
+def test_translations_kept_within_prompt_budget():
+    core = _upd(title="Home Assistant Core", kind=analysis.KIND_CORE,
+                release_notes="x" * 50_000)
+    core.relevant_changes = ["light : Fix light step"]
+    prompt = analysis.build_prompt([core], max_chars=8000)
+    assert len(prompt) <= 8000
+    assert prompt.endswith("[C0] Fix light step")

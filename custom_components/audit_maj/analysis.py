@@ -134,6 +134,18 @@ DEFAULT_KEYWORDS = (
     "activées par défaut",
 )
 
+# "désactivé par défaut", "disabled by default", "not enabled by default": negations.
+_DEFAULT_NEGATION_RE = re.compile(
+    r"d[ée]sactiv[ée]e?s? par d[ée]faut|\bnot (?:be )?(?:enabled|on) by default",
+    re.IGNORECASE,
+)
+
+
+def default_enabled(notes: str) -> bool:
+    """Return True when the notes say a new behaviour is switched on by default."""
+    return _has_any(_DEFAULT_NEGATION_RE.sub(" ", notes), DEFAULT_KEYWORDS)
+
+
 # Words that announce a migration, a merge or a replacement of the project.
 MIGRATION_KEYWORDS = (
     "migration guide",
@@ -268,6 +280,9 @@ class UpdateInfo:
     # Home Assistant Core: the changes that touch the user's integrations.
     relevant_changes: list[str] = field(default_factory=list)
     relevant_total: int = 0
+    # French translations from the AI, shown in place of the notes' English.
+    migration_excerpt_fr: str | None = None
+    relevant_changes_fr: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -430,7 +445,7 @@ def presort(update: UpdateInfo) -> UpdateInfo:
     if host_side and _has_any(notes, REBOOT_KEYWORDS):
         add(REASON_REBOOT, is_floor=True)
         flags.append("redémarrage de l'hôte ou de l'appareil à prévoir")
-    if _has_any(notes, DEFAULT_KEYWORDS):
+    if default_enabled(notes):
         add(REASON_DEFAULT, is_floor=True)
         flags.append("nouveauté activée par défaut : vérifier si elle te convient")
     update.migration_excerpt = None
@@ -497,17 +512,38 @@ def migration_excerpt(notes: str, limit: int = 300) -> str | None:
 
     Passages that say what to do or when come first; the excerpt is kept short.
     """
-    kept = [item for item in _note_items(notes) if _has_any(item, MIGRATION_KEYWORDS)]
+    headings = {
+        match.group(1).strip().lower() for match in re.finditer(r"^#+\s*(.+)$", notes, re.MULTILINE)
+    }
+    kept = [
+        item
+        for item in _note_items(notes)
+        if _has_any(item, MIGRATION_KEYWORDS)
+        # Headings and short labels say that a notice exists, not what it says.
+        and item.lower() not in headings
+        and len(item) >= 80
+    ]
     if not kept:
         return None
     kept.sort(key=lambda item: not _has_any(item, ACTION_WORDS))
-    # Whole passages only, while they fit; the first one is cut if it is too long.
-    text = kept[0]
+    # Whole passages only, while they fit; a passage that is too long ends at a sentence.
+    text = _cut_at_sentence(kept[0], limit)
     for item in kept[1:]:
         if len(text) + 3 + len(item) > limit:
             break
         text += " … " + item
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def _cut_at_sentence(text: str, limit: int) -> str:
+    """Shorten text to the last full sentence within limit."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    end = max(head.rfind(". "), head.rfind("; "), head.rfind(": "))
+    if end >= limit // 3:
+        return head[: end + 1].rstrip(";:") + " …"
+    return head[: limit - 1].rstrip() + "…"
 
 
 def check_requirements(update: UpdateInfo, system: dict[str, str] | None) -> list[str]:
@@ -705,10 +741,60 @@ def attention_lines(updates: list[UpdateInfo]) -> list[str]:
 
 def migration_line(update: UpdateInfo) -> str:
     """Return the '⚠️ À savoir' line of an announced migration or merge."""
+    if update.migration_excerpt_fr:
+        quote = f"Extrait des notes (traduit) : « {update.migration_excerpt_fr} »"
+    else:
+        quote = f"Extrait des notes : « {update.migration_excerpt} »"
     return (
         f"- **{update.name} ({update.version_change})** : migration, fusion ou remplacement "
-        f"annoncé. Extrait des notes : « {update.migration_excerpt} »"
+        f"annoncé. {quote}"
     )
+
+
+_TRANSLATIONS_RE = re.compile(r"^#{2,3}\s*Traductions\s*$", re.IGNORECASE | re.MULTILINE)
+_TRANSLATION_LINE_RE = re.compile(r"^\s*[-*]?\s*\[([MC]\d+)\]\s*:?\s*(.+?)\s*$")
+
+
+def translation_items(updates: list[UpdateInfo]) -> list[tuple[str, str]]:
+    """Return the English passages shown in the report, with their keys, to translate."""
+    items: list[tuple[str, str]] = []
+    for i, upd in enumerate(updates):
+        if upd.migration_excerpt:
+            items.append((f"M{i}", upd.migration_excerpt))
+        for j, line in enumerate(upd.relevant_changes):
+            items.append((f"C{i * 1000 + j}", line.split(" : ", 1)[-1]))
+    return items
+
+
+def extract_translations(body: str, updates: list[UpdateInfo]) -> str:
+    """Take the AI's "Traductions" section out of the body and apply it.
+
+    Each line is "[key] texte". A missing or broken line leaves that passage
+    in English.
+    """
+    match = _TRANSLATIONS_RE.search(body)
+    if not match:
+        return body
+    section = body[match.end():]
+    following = re.search(r"^#{1,3}\s", section, re.MULTILINE)
+    rest = section[following.start():] if following else ""
+    section = section[: following.start()] if following else section
+    found: dict[str, str] = {}
+    for line in section.splitlines():
+        if item := _TRANSLATION_LINE_RE.match(line):
+            found[item.group(1)] = item.group(2)
+    for i, upd in enumerate(updates):
+        if upd.migration_excerpt and f"M{i}" in found:
+            upd.migration_excerpt_fr = found[f"M{i}"]
+        if upd.relevant_changes:
+            translated = []
+            for j, line in enumerate(upd.relevant_changes):
+                domain = line.split(" : ", 1)[0]
+                text = found.get(f"C{i * 1000 + j}")
+                translated.append(f"{domain} : {text}" if text else line)
+            if any(f"C{i * 1000 + j}" in found for j in range(len(upd.relevant_changes))):
+                upd.relevant_changes_fr = translated
+    return (body[: match.start()].rstrip() + ("\n\n" + rest.lstrip() if rest else "")).strip()
 
 
 def usage_text(update: UpdateInfo) -> str:
@@ -744,10 +830,12 @@ def report_footer(
         lines += ["### 🔎 Relevé automatiquement dans les notes", *flags, ""]
     for upd in updates:
         if upd.kind == KIND_CORE and upd.relevant_changes:
+            shown = upd.relevant_changes_fr or upd.relevant_changes
+            source = "traduit des notes" if upd.relevant_changes_fr else "texte des notes"
             lines += [
                 f"### 🧩 {upd.name} ({upd.version_change}) : changements qui te concernent "
-                f"({len(upd.relevant_changes)} sur {upd.relevant_total}, texte des notes)",
-                *(f"- {line}" for line in upd.relevant_changes),
+                f"({len(upd.relevant_changes)} sur {upd.relevant_total}, {source})",
+                *(f"- {line}" for line in shown),
                 "",
             ]
 
@@ -935,6 +1023,20 @@ def _mentioned(update: UpdateInfo, text: str) -> bool:
     return len(versions) == 2 and all(v.lower() in lowered for v in versions)
 
 
+def _drop_unused(section: str, updates: list[UpdateInfo], unused: list[UpdateInfo]) -> str:
+    """Remove from a 🔴, 🟡 or 🟢 section the lines about unused items only."""
+    heading, _, rest = section.partition("\n")
+    if _level_of(heading) not in ("red", "yellow", "green"):
+        return section
+    kept = []
+    for item in _split_items(rest.split("\n")):
+        named = [u for u in updates if _mentioned(u, "\n".join(item))]
+        if named and all(u in unused for u in named):
+            continue
+        kept.append(item)
+    return heading + "\n" + "\n".join(line for item in kept for line in item)
+
+
 def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
     """Check the AI's classification and fix it locally.
 
@@ -945,6 +1047,7 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
     * Any text before the first section (an introduction) is dropped.
     * Announced migrations are added to "⚠️ À savoir" with the notes' own words,
       even when the AI mentions them: its summary may drop or invent details.
+    * Unused items are taken out of 🔴, 🟡 and 🟢: they are to be removed.
     """
     parts = _SECTION_RE.split(body)
     intro, sections = parts[0], ["### " + part for part in parts[1:]]
@@ -952,6 +1055,10 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
         # The prompt forbids an introduction: drop any text before the first section.
         intro = ""
     floored = [u for u in updates if u.floor_reasons]
+    unused = [u for u in updates if u.usage_status in USAGE_LABELS_FR]
+    if unused:
+        # Unused items are to be removed: they only belong to "⚠️ À savoir".
+        sections = [_drop_unused(section, updates, unused) for section in sections]
     moved: list[str] = []
     new_sections: list[str] = []
     for section in sections:
@@ -1014,7 +1121,7 @@ def enforce_levels(body: str, updates: list[UpdateInfo]) -> str:
         lines = [
             migration_line(u)
             for u in migrations
-            if u.migration_excerpt not in new_sections[warn]
+            if (u.migration_excerpt_fr or u.migration_excerpt) not in new_sections[warn]
         ]
         if lines:
             new_sections[warn] = new_sections[warn].rstrip("\n") + "\n" + "\n".join(lines) + "\n"
@@ -1067,6 +1174,10 @@ résume le reste en une phrase.
 - N'écris jamais qu'une MAJ est « majeure », « transparente », « sans impact » ou \
 « obligatoire » si les notes ne le disent pas ; le « Type de version » donné ci-dessous fait foi. \
 Ces MAJ ne sont PAS encore installées : écris « corrige », « apporte », jamais « a été appliqué ».
+- Les éléments installés mais non utilisés ne vont QUE dans « ⚠️ À savoir » (à désinstaller) : \
+ne les classe pas en 🔴, 🟡 ou 🟢.
+- Tout le rapport est en français : traduis ce que tu cites des notes, sauf les noms propres, \
+les entités et les versions.
 - Tutoie l'utilisateur (« tu », « ton installation »), jamais « vous ».
 - N'écris « Action : … » que s'il y a vraiment quelque chose à faire ; sinon, omets-le. \
 Une précaution générale ou un simple constat n'est pas une action.
@@ -1176,7 +1287,19 @@ def build_prompt(
         notes = trim_notes(hide_met_requirements(upd.release_notes, upd), per_update)
         block.append("Notes de version :\n" + (notes or "(non disponibles)"))
         parts.append("\n".join(block))
-    return "\n".join(parts)[:max_chars]
+    if items := translation_items(updates):
+        parts.append(
+            "\n---\nTextes à traduire : ajoute À LA FIN une section « ### Traductions » "
+            "avec une ligne par texte, au format « [clé] traduction française », fidèle et "
+            "complète (garde les noms propres, entités, versions et le Markdown) :\n"
+            + "\n".join(f"[{key}] {text}" for key, text in items)
+        )
+    # The translations come last: cut the notes, never them.
+    prompt = "\n".join(parts)
+    if len(prompt) > max_chars and items:
+        tail = parts[-1]
+        return "\n".join(parts[:-1])[: max_chars - len(tail) - 1] + "\n" + tail
+    return prompt[:max_chars]
 
 
 def assemble_report(header: str, body: str, footer: str) -> str:

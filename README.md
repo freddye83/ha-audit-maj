@@ -83,7 +83,11 @@ Noms et versions des MAJ, extraits de leurs notes de version, et identifiants de
 
 Avec l'offre gratuite de Google AI, Google peut utiliser les données envoyées pour améliorer ses modèles.
 
-## Limites connues (v0.6)
+## Langue du rapport
+
+Le rapport est entièrement en français : l'IA traduit aussi les extraits des notes cités par le contrôle local (migrations, changements de Home Assistant Core). Seul le rapport de repli, produit quand l'IA ne répond pas, peut garder ces extraits en anglais.
+
+## Limites connues (v0.8)
 
 - Pour le Core, seules les notes de la release elle-même sont lues : les breaking changes détaillés du billet de blog mensuel ne sont pas encore récupérés.
 - Les MAJ hors Home Assistant (Synology, Proxmox) n'ont souvent pas de notes : le rapport le signale.

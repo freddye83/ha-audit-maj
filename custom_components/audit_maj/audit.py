@@ -20,6 +20,7 @@ from .analysis import (
     core_changes_for,
     build_prompt,
     enforce_levels,
+    extract_translations,
     fallback_body,
     notes_since,
     presort,
@@ -178,6 +179,8 @@ async def async_run_audit(
         try:
             body = await _ask_ai(hass, ai_entity, prompt)
             ai_used = True
+            # French versions of the quoted notes, then drop that section.
+            body = extract_translations(body, updates)
             # Never trust the AI's 🟢 for updates with a local warning sign.
             body = enforce_levels(body, updates)
         except HomeAssistantError as err:
